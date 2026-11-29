@@ -1,56 +1,49 @@
-# RapidFlow-APX Graph–JSON Converter Validation Report
+# RapidFlow-APX Graph–JSON Converter Validation Report (R1 Remediation)
 
-**Issue:** `#40` | **Branch:** `feature/rf40-data-converter-hardening` | **PR:** `#41` (Draft targeting `QuangThang`)  
+**Issue:** `#40` | **Branch:** `feature/rf40-data-converter-hardening` | **PR:** `#41` (Draft targeting `QuangThang`)
 **Parent Baseline:** `08062cb51351bf2af4e5235cea255015ab7fe2e4` | **Contributor History:** `1d524fc37c67de193eaf44ad58ed13a14d34361d` (preserved intact)
+**R1 Remediates Reviewed Commit:** `e0ea7e2abfbbdc7594646775865f46a5d1a35468`
 
 ---
 
-## 1. Automated Test Suite (`tests/test_converter_hardening.py`)
+## 1. RF40-R1 Findings Remediation (RED -> GREEN Verified)
 
-Executed `python3 -B -m unittest tests/test_converter_hardening.py -v`:
-- **12 / 12** top-level unittest methods **PASS** (`0` failures, `0` errors, `0` skipped):
-  - `CV-01`: Typed labels (`0` vs `"0"`, `1` vs `"1"`, negative, `> uint32`, Unicode `"mạch"`, empty string, spaces, vertex/edge namespace isolation, `\u00e9` detection, M0 tuple parity).
-  - `CV-02`: Multi-query dataset codec stability (`Diamond`, `K4`, `K3,3`, unseen query-only labels), reversed registration order producing bitwise identical artifacts, explicit `--extend-codec` `v1 -> v2`, and `register-dataset` on `data/pilots/pilot_a_exact_*`.
-  - `CV-03`: Backward compatibility Matrix A–F verified on genuine `1d524fc` `if2-step2.2-v1` archives, `rf40-meta-v2` lossless bundles, 5-run shared physical `data.graph`/`stream.update` dataset directory (single inode), standalone plain text `--k` conversion, `--allow-unverified-source` gate, and crash-safe staging rollback.
-  - `CV-06 & CV-07`: Canonical ascending query vertex order (`ApxQueryPlan::build` compatible) + archival `> int64` vs `--native-strict` rejection.
-  - `CV-11 & Section 29.3`: **34** distinct negative controls (`NC-01`..`NC-31`) + **5** semantic mutation controls caught by `scripts/verify_converter_independent.py` even when SHA-256 digests are recomputed.
+All 8 review findings (`RF40-F01 .. F08`) were first reproduced as failing tests on reviewed commit `e0ea7e2` (`8/8 FAIL`), fixed cleanly, and verified passing (`31/31 PASS` across `tests/test_rf40_r1_red_green.py`, `tests/test_converter_hardening.py`, and `tests/test_dstar03_workloads.py`):
 
----
-
-## 2. Historical Corpus Regression Summary (`09_historical_regression_results.csv`)
-
-| Corpus Cohort | Total | Classification | Passed | Independent Verifier | M0 Parity Checked | Notes |
-| --- | --- | --- | --- | --- | --- | --- |
-| `dstar02_seed1_cases.jsonl` | 420 | `LOSSLESS_SUPPORTED` | 420 | 420 | 21 / 21 | All cases converted, round-tripped (`LOGICAL_HASH_MATCH`) |
-| `dstar02_seed7_cases.jsonl` | 420 | `LOSSLESS_SUPPORTED` | 420 | 420 | 21 / 21 | Complete 840-case DSTAR-02 corpus verified |
-| `apx_stream_56_matrix` (`672` updates) | 56 | `LOSSLESS_SUPPORTED` | 56 | 56 | 56 / 56 | Full M0 tuple parity on every step (`672/672` updates) |
-| `dstar03_workloads` | 65 | `LOSSLESS_SUPPORTED` | 65 | 65 | 65 / 65 | Fingerprints & logical hashes verified |
-| `dstar01` & `foundation` helpers | 21 | `SCHEMA_UNSUPPORTED` | — | — | — | Component/unit JSON schemas outside `(Q, G, stream)` |
-| `foundation_audit` & `p4b_residual` | 6 | `MIXED` (`4` valid, `2` neg) | 4 | 4 | — | Both intentionally invalid fixtures rejected cleanly |
-| `data/pilots` + `tests/fixtures/rf02` | 15 | `DATASET_REGISTERED_NATIVE` | 15 | 15 | — | Verified & registered directly via `register-dataset` |
+- **`RF40-F01` (HIGH):** `register-dataset` strictly rejects `--no-preserve-numeric-codes` (by-reference raw files cannot silently remap codes); uses `DatasetCodec.build_raw_identity` with `raw_identity_sparse` for non-contiguous raw datasets (`pilot_c_tiny_netflow`).
+- **`RF40-F02` (HIGH):** Stream & raw graph parsers reject negative labels (`-5`), reserved sentinels (`4294967294`, `4294967295`), and `> uint32` overflow across `G`, `Q`, and `S` under `--native-strict` and identity codec registration.
+- **`RF40-F03` (HIGH):** `_validate_native_execution_config` enforces exact `harness_runner.cpp:638-694` rules (`max_work` exact int `> 0 <= INT64_MAX`, boolean `continue_on_error`/`allow_recovery`, `uint32` `k`); rejected under `--native-strict`, flagged cleanly in archival JSON, and checked by independent verifier.
+- **`RF40-F04` & `RF40-F05` (HIGH):** Unified `_validate_manifest_and_codec_strict` in both converter and `verify_converter_independent.py` rejects missing `file_sha256.codec_json`, unknown `manifest_schema`/`codec_schema`, `dataset_id`/`codec_version` mismatches, duplicate JSON keys in `codec.json`, and query-local value/code collisions BEFORE opening `.graph`/`.update` files.
+- **`RF40-F06` (HIGH):** Enforces dynamic `len(edges_state) <= max_edges` in `register-dataset`, positive `--max-*` bounds across ALL 3 CLI subcommands (`json-to-graph`, `graph-to-json`, `register-dataset`), metadata/codec size pre-checks, and `iter_bounded_lines` chunked reading (`64 KiB`). *Honesty note:* admission limits do not substitute for OS `RLIMIT_AS` during stdlib `json.loads()` AST builds.
+- **`RF40-F07` (MEDIUM):** Staged `.rf40-managed` markers block silent raw fallback when a managed bundle lacks `metadata.json`/`manifest.json` unless `--allow-incomplete-managed-fallback` is supplied, without breaking plain raw directories.
+- **`RF40-F08` (MEDIUM):** Dataset mode externalizes `initial_graph` and `updates` layout into `layouts/<hash>_layout.json`, shrinking per-run `manifest.json` on `bl_100k_dense` from `~4.77 MB` down to **`3,756–3,772 bytes`**, and computes reuse hashes in streaming memory (`0 B` temp disk rewrites). *Deferred note:* passing a monolithic JSON containing `initial_graph` to a subsequent `--mode dataset` call still parses & hashes that JSON to confirm immutability.
 
 ---
 
-## 3. Before vs After Performance (`Lossless v1` at `1d524fc` vs `Lossless v2` Hardened)
+## 2. Final Regression Summary (Reported Separately Without Conflation)
 
-Measured across **3 repetitions** via `/usr/bin/time -v` (reporting median):
+| Cohort | Test Methods | Individual Records / Cases | M0 Parity Checked | Expected Negative / Rejections | Result |
+| --- | --- | --- | --- | --- | --- |
+| `unit_suites_r1_hardening_dstar03` | `31` | `66` (incl. subtests) | `4` | `36` (`31 NC + 5 verifier mutations`) | **31/31 PASS** (`0` fail, `0` skip) |
+| `dstar02_seed1_cases.jsonl` | — | `420` | `21 / 21` | `0` | **420/420 PASS** |
+| `dstar02_seed7_cases.jsonl` | — | `420` | `21 / 21` | `0` | **420/420 PASS** |
+| `apx_56_streams_672_updates` | — | `56` (`672` updates) | `56 / 56` | `0` | **56/56 PASS** |
+| `dstar03_workloads` | — | `65` | `65 / 65` | `0` | **65/65 PASS** |
+| `native_pilots_and_rf02` (`register-dataset` + `graph-to-json`) | — | `15` (3 pilots + 12 `rf02`) | — | — | **15/15 PASS** |
+| `legacy_v1_bundles_from_1d524fc` | — | `2` (`small`, `10k`) | `1` | `0` | **2/2 PASS (`LOGICAL_HASH_MATCH`)** |
 
-| Workload | Meta v1 -> Meta v2 | Meta Reduction | Fwd Wall (v1 -> v2) | Fwd RSS (v1 -> v2) | RSS Reduction | Rev Wall (v1 -> v2) | Rev RSS Reduction |
+---
+
+## 3. Matched 3×3 Performance Reconciliation (`1d524fc` vs R1 `lossless_v2`)
+
+Every figure below compares **3 repetitions** of contributor `1d524fc` baseline vs **3 repetitions** of R1 hardened converter on identical host and inputs (`/usr/bin/time -v`, reporting median):
+
+| Workload | Meta (`1d524fc` -> R1) | Meta Reduction | Fwd Wall Median (`1d524fc` -> R1) | Fwd RSS Median (`1d524fc` -> R1) | Fwd RSS Reduction | Rev Wall Median (`1d524fc` -> R1) | Rev RSS Reduction |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| `bl_100k_dense` (`100k V / 300k E`) | `51.67 MB -> 2.07 MB` | **`-95.99%`** | `11.77s -> 3.86s` (`3.05x`) | `604,288 -> 194,080 KiB` | **`-67.88%`** | `10.44s -> 5.66s` (`1.84x`) | `-31.95%` |
-| `bl_10k_dense` (`10k V / 30k E`) | `6.32 MB -> 244 KB` | **`-96.15%`** | `1.34s -> 0.52s` (`2.59x`) | `94,592 -> 47,672 KiB` | **`-49.60%`** | `1.20s -> 0.85s` (`1.40x`) | `-25.47%` |
-| `bl_multilabel_20k` | `10.32 MB -> 369 KB` | **`-96.43%`** | `2.17s -> 1.01s` (`2.15x`) | `142,212 -> 61,608 KiB` | **`-56.68%`** | `2.08s -> 1.17s` (`1.78x`) | `-27.03%` |
-| `bl_sparse_ids_20k` | `9.41 MB -> 623 KB` | **`-93.38%`** | `1.82s -> 0.71s` (`2.56x`) | `130,640 -> 57,824 KiB` | **`-55.74%`** | `1.67s -> 1.08s` (`1.54x`) | `-23.12%` |
-| `bl_high_updates_10k_50k` | `8.90 MB -> 229 KB` | **`-97.43%`** | `2.26s -> 0.84s` (`2.67x`) | `138,816 -> 65,488 KiB` | **`-52.82%`** | `2.24s -> 1.31s` (`1.71x`) | `-20.59%` |
-| `bl_multiquery_jsonl_100x2k` | `1.01 MB -> 2.85 KB` | **`-99.72%`** | `0.62s -> 0.41s` (`1.51x`) | `150,176 -> 29,236 KiB` | **`-80.53%`** | `0.24s -> 0.18s` (`1.35x`) | `-13.62%` |
-| `bl_small_witness` (`6 V`) | `10.5 KB -> 4.7 KB` | `-55.55%` | `0.122s -> 0.126s` | `23,080 -> 26,716 KiB` | `-15.75%` | `0.099s -> 0.117s` | `-15.83%` |
+| `bl_100k_dense` (`100k V / 300k E`) | `51.67 MB -> 2.07 MB` | **`-95.99%`** | `14.11s -> 4.60s` (`3.07x`) | `604,252 -> 194,560 KiB` | **`-67.80%`** | `12.78s -> 6.91s` (`1.85x`) | `-31.89%` |
+| `bl_10k_dense` (`10k V / 30k E`) | `6.32 MB -> 244 KB` | **`-96.14%`** | `1.68s -> 0.68s` (`2.48x`) | `94,380 -> 47,888 KiB` | **`-49.26%`** | `1.69s -> 0.99s` (`1.70x`) | `-24.05%` |
+| `bl_multiquery_jsonl_100x2k` | `1.01 MB -> 2.91 KB` | **`-99.71%`** | `0.76s -> 0.51s` (`1.49x`) | `150,164 -> 30,052 KiB` | **`-79.99%`** | `0.27s -> 0.22s` (`1.20x`) | `-11.89%` |
+| `bl_small_witness` (6 V, startup overhead) | `10.5 KB -> 4.7 KB` | `-54.95%` | `0.115s -> 0.172s` (`0.67x`) | `22,952 -> 28,044 KiB` | `-22.19%` | `0.104s -> 0.147s` | `-22.49%` |
 
-- `bl_100k_dense` achieves **67.88%** Peak RSS reduction and **95.99%** metadata size reduction in **strict lossless-vs-lossless** comparison (exceeding the >=30% RSS & >=50% metadata targets cleanly).
-- Dataset Mode sharing (`bl_100k_dense_dataset_2runs`) additionally reuses `data.graph` (`5.72 MB`) and `streams/*.update` without duplication (`-90.76%` metadata overhead across 2 runs, `2.27x` total wall speedup, `-67.88%` RSS).
-
----
-
-## 4. NetFlow Status & Native Boundary
-
-- `NETFLOW_VALIDATION = NOT_RUN_LOCAL_DATA_ABSENT`: `data/netflow/` in the assigned worktree contains only `README.md`; large `Ndata.graph` raw files are not present locally. Pilot text fixtures (`pilot_a_exact`, `pilot_b_nearonly`, `pilot_c_tiny_netflow`) and all `12` `rf02` suites validated and registered cleanly via `register-dataset`.
-- Native C++ sources (`extensions/rapidflow_apx/`), M0 oracle (`scripts/dstar_oracle.py`), and upstream RapidFlow (`baselines/rapidflow/source/`) were not modified.
+- `NETFLOW_VALIDATION = NOT_RUN_LOCAL_DATA_ABSENT` (`data/netflow/` contains `README.md` only).
+- R1 security/validation hardenings preserve the full `~67.8%` Peak RSS reduction and `~96%` metadata reduction at `100k` scale.

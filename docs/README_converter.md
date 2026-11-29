@@ -97,7 +97,7 @@ python3 -B scripts/convert_graph_format.py register-dataset \
   --output-dir ../pilot_a_registered \
   --dataset-id pilot_a
 ```
-Mặc định bật `--preserve-numeric-codes` giữ nguyên mã số nguyên không âm `uint32` khi hợp lệ; thêm `--native-strict` nếu muốn từ chối ID rải rác hoặc vượt `uint32`.
+Mặc định bật đăng ký đồng nhất mã số (`numeric_preserved=true`); không cho phép `--no-preserve-numeric-codes` trên `register-dataset` vì tệp văn bản gốc được tham chiếu trực tiếp không qua biên dịch lại. Thêm `--native-strict` để từ chối ID rải rác, nhãn âm, sentinel `UINT32_MAX-1`/`UINT32_MAX` hoặc vượt `uint32` ở cả `G`, `Q`, `S`.
 
 ---
 
@@ -110,7 +110,8 @@ python3 -B scripts/convert_graph_format.py graph-to-json \
   --output ../restored.json
 ```
 - Nếu bundle legacy `if2-step2.2-v1` thiếu trường `selected_object_logical_sha256`, cần truyền rõ `--allow-unverified-source` (báo cáo sẽ gắn nhãn `UNVERIFIED_SOURCE_HASH_MISSING`; không bao giờ bỏ qua SHA-256 sai lệch).
-- Nếu thư mục chỉ có 3 file văn bản (`data.graph`, `query.graph`, `stream.update`) không có metadata: truyền `--k`:
+- Nếu thư mục bundle do converter quản lý bị thiếu `metadata.json`/`manifest.json` (còn `.rf40-managed`/`codec.json`/`runs/`), `graph-to-json` sẽ từ chối fallback âm thầm trừ khi truyền rõ `--allow-incomplete-managed-fallback`.
+- Nếu thư mục chỉ có 3 file văn bản (`data.graph`, `query.graph`, `stream.update`) thuần do người dùng tự tạo: truyền `--k`:
 ```bash
 python3 -B scripts/convert_graph_format.py graph-to-json \
   --input-dir ../rapidflow_input \

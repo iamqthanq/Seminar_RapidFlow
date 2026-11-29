@@ -1,7 +1,7 @@
 # RapidFlow-APX Data Storage Contract (`rf40-codec-v1`, `rf40-meta-v2`, `rf40-dataset-manifest-v1`)
 
-**Status:** Issue #40 Hardened Converter Specification (`feature/rf40-data-converter-hardening`)  
-**Scope:** On-disk schemas, codec stability rules, atomic publication, backward compatibility, and lossless vs dataset mode separation.  
+**Status:** Issue #40 Hardened Converter Specification (`feature/rf40-data-converter-hardening`)
+**Scope:** On-disk schemas, codec stability rules, atomic publication, backward compatibility, and lossless vs dataset mode separation.
 **Authorization Note:** Documents converter storage & native-loader contract only. Does **not** authorize `E2` implementation (`GRAPH_INPUT_BASELINE_ACCEPTED = false`).
 
 ---
@@ -40,20 +40,24 @@ dstar03_witness_01_diamond_k1_2f6ba95e66/
   data.graph                  # Shared immutable initial data graph G0
   streams/
     <stream_id>.update        # Shared immutable dynamic update stream S
+  layouts/
+    <d12>_<s12>_layout.json   # Shared archival initial_graph/updates layout (RF40-F08)
   queries/
     <query_id>/
       query.graph             # Independent canonical query file for Q
   runs/
     <query_id>_k<k>_<stream_id>_<hash8>/
-      manifest.json           # rf40-dataset-manifest-v1; published LAST
+      .rf40-managed           # Managed bundle marker published prior to manifest
+      manifest.json           # Lightweight O(|Q|) rf40-dataset-manifest-v1; published LAST
 ```
 
 ### 2.3 Registered Native Dataset (`register-dataset`)
-For native `.graph`/`.update` datasets (e.g. `data/pilots/`, future NetFlow datasets) registered directly without JSON round-trip:
+For native `.graph`/`.update` datasets (e.g. `data/pilots/`, future NetFlow datasets) registered directly by-reference without JSON round-trip (`--no-preserve-numeric-codes` is rejected because unmodified text is referenced directly):
 ```text
 <output_dir>/
-  codec.json                  # rf40-codec-v1 (numeric_preserved=true by default)
-  manifest.json               # storage_mode="registered_native_dataset", SHA-256 & counts
+  codec.json                  # rf40-codec-v1 (numeric_preserved=true, identity or raw_identity_sparse)
+  .rf40-managed               # Managed dataset marker published prior to manifest
+  manifest.json               # storage_mode="registered_native_dataset", mandatory SHA-256 & counts
 ```
 
 ---
@@ -68,7 +72,8 @@ For native `.graph`/`.update` datasets (e.g. `data/pilots/`, future NetFlow data
 2. **Strict Type Separation:** integer `0` (`["int", 0]`) and string `"0"` (`["str", "0"]`) receive distinct codes. Booleans, floats, `null`, lists, objects, and unpaired UTF-16 surrogates are strictly rejected. Strings undergo **zero** implicit Unicode NFC/NFKC normalization or whitespace stripping.
 3. **Compact `IdMap` Representation:**
    - Dense `0..N-1` input IDs encode as `{"kind": "identity", "count": N}` (**32 bytes** regardless of `N`).
-   - Sparse/non-contiguous/negative IDs encode as `{"kind": "explicit_list", "external_ids": [...]}` where index `d` stores the external ID for dense vertex `d`.
+   - Remapped sparse/non-contiguous/negative JSON inputs emitted as dense `0..N-1` text encode as `{"kind": "explicit_list", "external_ids": [...]}` where dense index `d` maps to `external_ids[d]`.
+   - Unremapped by-reference sparse native text files (`pilot_c`) encode as `{"kind": "raw_identity_sparse", "vertex_ids": [...]}` where text vertex ID `==` external ID.
 4. **Compact Label Table Representation:**
    - `{"kind": "compact_table", "entries": [[code, "int"|"str", value], ...]}`.
 

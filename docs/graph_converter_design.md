@@ -1,6 +1,6 @@
 # RapidFlow-APX Graph–JSON Converter Design (`RF-40 Hardened Architecture`)
 
-**Status:** Issue #40 Engineering Deliverable (`feature/rf40-data-converter-hardening`)  
+**Status:** Issue #40 Engineering Deliverable (`feature/rf40-data-converter-hardening`)
 **Supersedes:** Contributor prototype (`if2-step2.2-v1`, commit `1d524fc37c67de193eaf44ad58ed13a14d34361d`) — preserved cleanly in history.
 
 ---
@@ -38,12 +38,11 @@ The refactored converter is cleanly separated into four focused modules:
    - `write_lines_hashed`: buffered streaming text writer calculating SHA-256 incrementally without building giant intermediate byte strings.
    - `publish_staged_bundle`: atomic directory publication placing graph/stream files first and the completion marker (`metadata.json` / `manifest.json`) strictly LAST.
 3. **`scripts/converter_dataset.py`**
-   - Ultra-compact `rf40-meta-v2` layout codecs (identity orders, bitset hex reversal masks, run-length/packed update tokens, sparse extra fields).
-   - `--mode dataset` multi-`(Q, k)` manager with verified SHA-256 artifact reuse (`data.graph`, `streams/<id>.update`).
-   - `register-dataset` fast path directly validating native `.graph`/`.update` files and writing `codec.json` + `manifest.json` without JSON conversion.
+   - Ultra-compact `rf40-meta-v2` layout codecs (identity orders, bitset hex reversal masks, RLE/packed update tokens, sparse extra fields).
+   - `--mode dataset` multi-`(Q, k)` manager with verified in-memory SHA-256 reuse checks (`0 B` temp disk rewrites for unchanged `data.graph`/`streams/*.update`) and externalized `layouts/` keeping per-run `manifest.json` lightweight `O(|Q|)`.
+   - `register-dataset` strict by-reference registration (`DatasetCodec.build_raw_identity`, `raw_identity_sparse` support, full `G/Q/S` sentinel/negative checks, dynamic `peak_edges` enforcement, atomic staged publication).
 4. **`scripts/convert_graph_format.py`**
    - `slots=True` memory-light `Vertex`/`Edge`/`Update`/`Graph`/`Workload` models (`extra=None` when absent).
-   - Single-pass validation & mathematical injectivity preservation (eliminates duplicate text re-parsing passes).
-   - Unified CLI (`json-to-graph`, `graph-to-json`, `register-dataset`) preserving full backward compatibility with `if2-step2.2-v1`.
+   - Unified strict schema boundary (`_validate_manifest_and_codec_strict`), execution config validation (`_validate_native_execution_config` aligned with `harness_runner.cpp`), bounded line reading & resource caps on all 3 CLI subcommands, and incomplete managed bundle guards (`.rf40-managed`).
 5. **`scripts/verify_converter_independent.py`**
-   - Zero-import-coupling independent semantic verifier rebuilding `G_0 .. G_t`, asserting canonical `Q` edge order, verifying SHA-256 & codec mappings, and optionally cross-checking exact `DStarDynamicOracle` (M0) tuples.
+   - Zero-import-coupling independent semantic verifier validating `manifest_schema`/`codec_schema`, mandatory `codec_json`/`dataset_layout` SHA-256 digests, execution config parity, dynamic `G_0 .. G_t`, canonical `Q` order (`ApxQueryPlan::build`), and `DStarDynamicOracle` (M0) parity.

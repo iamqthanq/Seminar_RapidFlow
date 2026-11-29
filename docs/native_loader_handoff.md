@@ -1,6 +1,6 @@
 # Native Loader Handoff Specification (`RF-40 -> Future Native Loader`)
 
-**Status:** Design & Data Contract Only (`E2_IMPLEMENTATION_AUTHORIZED = false`, `GRAPH_INPUT_BASELINE_ACCEPTED = false`)  
+**Status:** Design & Data Contract Only (`E2_IMPLEMENTATION_AUTHORIZED = false`, `GRAPH_INPUT_BASELINE_ACCEPTED = false`)
 **Scope:** Exact technical specification for any future native C++ `.graph`/`.update`/`codec.json`/`manifest.json` loader integrating with RapidFlow-APX. Does **not** touch `extensions/rapidflow_apx/`.
 
 ---
@@ -59,11 +59,11 @@
 12. **Explicit Append-Only Codec Extension (`--extend-codec`):**
     - If a new data/stream/global label set must be persisted, `codec_v<N+1>.json` appends new entries at the tail and records `parent_codec_sha256`, preserving all earlier codes verbatim.
 
-13. **`rf40-dataset-manifest-v1` Ingestion Contract:**
-    - Native loader reads `manifest.json`, verifies `manifest_schema == "rf40-dataset-manifest-v1"`, loads `codec.json` from `codec_path`, loads `data.graph`, `query.graph`, `stream.update`, and checks `query_label_extensions` + `query_vertex_mapping`.
+13. **`rf40-dataset-manifest-v1` Ingestion & Schema Gate:**
+    - Native loader MUST validate BEFORE opening `.graph`/`.update` paths: `manifest_schema == "rf40-dataset-manifest-v1"`, `codec_schema == "rf40-codec-v1"`, `dataset_id` and `codec_version >= 1` match between manifest & codec, strict duplicate-key JSON rejection on both, and **mandatory** presence of `file_sha256.codec_json` + `data_graph` + `query_graph` + `stream_update`. Runtime manifests store lightweight `O(|Q|)` fields (`layout.initial_graph`/`updates` are externalized to `layouts/`).
 
 14. **`rf40-meta-v2` & Legacy `if2-step2.2-v1` Support:**
-    - Tools decoding results back into external IDs/labels support `rf40-meta-v2`, legacy `if2-step2.2-v1`, and `rf40-dataset-manifest-v1`. Native C++ engines themselves only ever parse integer `.graph` / `.update` + scalar `k`.
+    - Tools decoding results back into external IDs/labels support `rf40-meta-v2`, legacy `if2-step2.2-v1`, and `rf40-dataset-manifest-v1`. Native C++ engines still do **not** ingest `.graph` directly in Issue #40 scope (`E2_IMPLEMENTATION_AUTHORIZED = false`).
 
 15. **Reverse Tuple Output Decoding Rule:**
     - Native M0/M2 engine emits dense vertex tuples `(g_d0, g_d1, ..., g_d(|Q|-1))` indexed by dense `Q` vertex ID `0..|V(Q)|-1`.
@@ -77,26 +77,25 @@
       - `sha256(codec.json) == file_sha256.codec_json`
     - Note: unkeyed digests detect accidental corruption/truncation/stale file mismatches, not adversarial key-authenticated forgery.
 
-17. **Crash-Safe Publication Barrier Detection:**
-    - Any directory lacking `manifest.json` (dataset run) or `metadata.json` (lossless bundle) MUST be rejected as incomplete/crashed output because completion markers are published strictly **LAST**.
+17. **Crash-Safe Publication Barrier & Managed Marker Detection:**
+    - Any directory containing `.rf40-managed`, `codec.json`, `runs/`, or `.rf40-stage-*` WITHOUT a completion marker (`manifest.json` / `metadata.json`) MUST be rejected as an incomplete managed bundle (never silently converted as raw text).
 
-18. **Loader Structural & Legality Error Handling:**
-    - Future native `.graph`/`.update` readers MUST reject with non-zero exit:
-      - Non-contiguous dense IDs when dense mode is expected
-      - Self-loops (`u == v`), duplicate undirected edges in initial graph
-      - Undeclared edge endpoints or stream updates referencing vertices outside `0..N-1`
-      - Duplicate edge insertions (`+` on live edge) or invalid deletions (`-` on missing edge or mismatching edge label)
-      - Integer tokens outside signed `int64` or overflowing `MAX_NATIVE_COUNT` / `MAX_NATIVE_EDGES`.
+18. **Loader Structural, Stream & Execution Config Error Handling:**
+    - Readers MUST reject:
+      - Non-contiguous dense IDs when dense mode is expected (`explicit_list`/`identity`), or use `raw_identity_sparse` strictly for unremapped archival `.graph` references (`--native-strict` rejects sparse vertex IDs).
+      - Self-loops (`u == v`), duplicate undirected edges in initial graph, undeclared endpoints, duplicate edge insertions, invalid deletions/label mismatches.
+      - Any negative label (`< 0`), reserved sentinel (`UINT32_MAX - 1`, `UINT32_MAX`), or `> uint32` value across `G`, `Q`, and `S` (including stream-only edge labels).
+      - Execution configs incompatible with `harness_runner.cpp`: non-int / `<= 0` / `> INT64_MAX` `max_work`, non-boolean `continue_on_error`/`allow_recovery`, out-of-range `k`.
 
-19. **Resource & Capacity Guardrails:**
-    - Enforce bounded memory admission matching CLI limits (`max_vertices`, `max_edges`, `max_updates`, `max_query_vertices`), validating `query` size BEFORE any $O(|V(Q)|^3)$ algorithm runs.
+19. **Bounded Resource & Capacity Guardrails:**
+    - All CLI modes (`json-to-graph`, `graph-to-json`, `register-dataset`) validate positive limits (`max_input_bytes`, `max_line_bytes` via chunked bounded reader, `max_vertices`, `max_edges` including dynamic peak, `max_updates`, `max_query_vertices` prior to Stoer-Wagner, `max_metadata_bytes` prior to reading metadata/codec JSONs). Note: Python admission checks do not replace OS `RLIMIT_AS` caps during single stdlib `json.loads()` AST builds.
 
-20. **Numeric-Preserving Fast Path (`--preserve-numeric-codes` & `register-dataset`):**
-    - Existing clean native `.graph`/`.update` files (e.g., `data/pilots/`, future NetFlow graphs) skip JSON entirely via `register-dataset`, writing `codec.json` (`numeric_preserved: true`) + `manifest.json` directly after streaming validation.
+20. **Numeric-Preserving By-Reference Registration (`register-dataset`):**
+    - Clean native `.graph`/`.update` files skip JSON conversion via `register-dataset`. Because files are referenced unchanged, `--no-preserve-numeric-codes` is rejected (cannot emit an inconsistent remapped codec for unrewritten text).
 
 21. **Strict vs Archival Mode Boundary (`--native-strict`):**
-    - Archival JSON (`int > int64`, sparse/negative external IDs, string labels) is preserved cleanly in lossless/dataset modes.
-    - `--native-strict` rejects external integers exceeding signed `int64` (required by `json_mini.h` `std::stoll`) and (when numeric codes are preserved / raw text is registered) rejects non-`uint32` or non-dense profiles.
+    - Archival JSON (`int > int64`, sparse/negative external IDs, string labels, invalid `max_work` extras) is preserved cleanly in lossless/dataset modes while reporting exact flags (`execution_config_valid`, `external_integers_fit_int64`).
+    - `--native-strict` rejects external integers exceeding signed `int64`, invalid execution configs, non-`uint32` codes, sentinels, and non-dense raw vertex profiles.
 
 22. **`json_mini.h` vs Converter UTF-8 Escape Fact (`08062cb`):**
     - Verified in `extensions/rapidflow_apx/include/rapidflow_apx/json_mini.h:214-243,310`: current APX `json_mini.h` decodes JSON `\uXXXX` and surrogate pairs to UTF-8. Converter emits pure ASCII numeric codes in `.graph`/`.update` while retaining typed UTF-8 strings cleanly inside metadata/codec JSON.
