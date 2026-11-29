@@ -54,4 +54,13 @@ The harness retains 512 MiB address space, a 1–60 second timeout (default 30),
 | 7 | I/O failure |
 | 8, 9 | Uncaught failure or result-delivery failure |
 
+A stream step with a configured resource limit failure or allocation failure terminates execution,
+even when recovery is enabled and an earlier recoverable error exists. Remaining stream records are
+reported as `UNATTEMPTED`. The root exit and error category continue to describe the first failure,
+with the existing result-delivery precedence. When those root fields do not describe the resource
+stop, `terminal_resource_failure` records its zero-based `step_index`, `error_category` and `reason`.
+The reason is `CONFIGURED_RESOURCE_LIMIT` or `ALLOCATION_FAILURE`. A resource failure reported as
+the first root failure retains its existing report shape. Pre-execution guard failures retain their
+step identity and empty tuple arrays without a post-execution graph snapshot.
+
 RF42's Ubuntu verification drivers are `scripts/verify_native_graph_input.py` and `scripts/verify_native_graph_controls.py`. They accept explicit base/candidate binaries and create a new evidence directory with per-attempt raw outputs and commands.

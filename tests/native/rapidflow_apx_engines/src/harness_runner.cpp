@@ -308,13 +308,26 @@ void attach_native_provenance(json::Value& root_out, const InputProvenance& prov
 struct StepFailure {
     const char* category;
     ExitCode exit_code;
+    const char* resource_reason = nullptr;
 };
+
+StepFailure pre_execution_failure(const std::exception& error) noexcept {
+    if (dynamic_cast<const NativeResourceLimitException*>(&error)) {
+        return {"RESOURCE_LIMIT_ERROR", ExitCode::RESOURCE_LIMIT_ERROR, "CONFIGURED_RESOURCE_LIMIT"};
+    }
+    if (dynamic_cast<const std::bad_alloc*>(&error)) {
+        return {"RESOURCE_LIMIT_ERROR", ExitCode::RESOURCE_LIMIT_ERROR, "ALLOCATION_FAILURE"};
+    }
+    return {"INPUT_SCHEMA_ERROR", ExitCode::INPUT_PARSE_ERROR};
+}
 
 StepFailure step_failure(StepStatus status, const std::string& error) noexcept {
     if (status == StepStatus::PREVALIDATION_FAILED) return {"PREVALIDATION_ERROR", ExitCode::STEP_FAILURE};
     if (status == StepStatus::FAULT_INJECTED) return {"FAULT_INJECTED", ExitCode::STEP_FAILURE};
     if (status == StepStatus::INVARIANT_VIOLATION) return {"INVARIANT_VIOLATION", ExitCode::STEP_FAILURE};
-    if (status == StepStatus::RESOURCE_EXHAUSTED) return {"RESOURCE_LIMIT_ERROR", ExitCode::RESOURCE_LIMIT_ERROR};
+    if (status == StepStatus::RESOURCE_EXHAUSTED) {
+        return {"RESOURCE_LIMIT_ERROR", ExitCode::RESOURCE_LIMIT_ERROR, "ALLOCATION_FAILURE"};
+    }
     if (status == StepStatus::CALLBACK_ABORTED && error.find("Work budget exceeded") != std::string::npos) {
         return {"WORK_BUDGET_EXCEEDED", ExitCode::WORK_BUDGET_EXCEEDED};
     }
@@ -1029,6 +1042,27 @@ int run_workload_with_options(
             first_failing_error = message;
         };
 
+        size_t terminal_resource_step = total_steps;
+        const char* terminal_resource_reason = nullptr;
+        const auto record_step_failure = [&](size_t index, StepFailure failure, const std::string& message) {
+            if (failure.resource_reason) {
+                terminal_resource_step = index;
+                terminal_resource_reason = failure.resource_reason;
+            }
+            remember_failure(index, failure, message);
+        };
+
+        const auto report_terminal_resource = [&] {
+            // First-failure reporting (and delivery-error precedence) keeps its existing contract.
+            if (terminal_resource_reason && (terminal_resource_step != first_failing_step || delivery_failed)) {
+                json::Value terminal = json::Value::make_object();
+                terminal["step_index"] = json::Value(terminal_resource_step);
+                terminal["error_category"] = json::Value("RESOURCE_LIMIT_ERROR");
+                terminal["reason"] = json::Value(terminal_resource_reason);
+                root_out["terminal_resource_failure"] = std::move(terminal);
+            }
+        };
+
         auto apply_fault_hooks = [&](const std::string& fault_out) {
             using FaultPoint = ApxTransactionManager::FaultPoint;
             auto tx_fault = FaultPoint::NONE;
@@ -1123,7 +1157,7 @@ int run_workload_with_options(
                     failed = step_res.status != StepStatus::SUCCESS;
                     if (failed) {
                         auto failure = step_failure(step_res.status, step_res.error_message);
-                        remember_failure(step_idx, failure, step_res.error_message);
+                        record_step_failure(step_idx, failure, step_res.error_message);
                         step_json["error_category"] = json::Value(failure.category);
                     }
 
@@ -1200,12 +1234,8 @@ int run_workload_with_options(
                         }
                         serialized_steps.push_back(json::serialize(failure_record, 0));
                     } else {
-                        const bool exhausted = dynamic_cast<const std::bad_alloc*>(&e) != nullptr
-                            || dynamic_cast<const NativeResourceLimitException*>(&e) != nullptr;
-                        const StepFailure failure = exhausted
-                            ? StepFailure{"RESOURCE_LIMIT_ERROR", ExitCode::RESOURCE_LIMIT_ERROR}
-                            : StepFailure{"INPUT_SCHEMA_ERROR", ExitCode::INPUT_PARSE_ERROR};
-                        remember_failure(step_idx, failure, e.what());
+                        const auto failure = pre_execution_failure(e);
+                        record_step_failure(step_idx, failure, e.what());
                         step_json["status"] = json::Value("ERROR");
                         step_json["error"] = json::Value(e.what());
                         step_json["error_category"] = json::Value(failure.category);
@@ -1217,9 +1247,9 @@ int run_workload_with_options(
                 else ++completed_steps;
                 notify_observer(observer, MeasurementStage::STEP_EXECUTE_END, step_idx, observer_ctx);
 
-                const bool poisoned_or_oom = streaming_engine.get_tx_manager().is_session_poisoned()
-                    || (first_failing_exit == ExitCode::RESOURCE_LIMIT_ERROR);
-                if (delivery_failed || (failed && !continue_on_error) || poisoned_or_oom) {
+                const bool terminal_step = streaming_engine.get_tx_manager().is_session_poisoned()
+                    || terminal_resource_step == step_idx;
+                if (delivery_failed || (failed && !continue_on_error) || terminal_step) {
                     for (size_t rem = step_idx + 1; rem < total_steps; ++rem) {
                         serialized_steps.push_back(json::serialize(suffix_record(rem), 0));
                     }
@@ -1310,6 +1340,7 @@ int run_workload_with_options(
                 final_exit_code = ExitCode::SUCCESS;
             }
 
+            report_terminal_resource();
             ProfilingTimePoint report_t1 = ProfilingClock::now();
             macro_timing.reporting_wall_ns = std::chrono::duration_cast<ProfilingNanoseconds>(report_t1 - report_t0).count();
             notify_observer(observer, MeasurementStage::REPORTING_END, 0, observer_ctx);
@@ -1362,7 +1393,7 @@ int run_workload_with_options(
                     failed = (outcome.step_res.status != StepStatus::SUCCESS);
                     if (failed) {
                         auto failure = step_failure(outcome.step_res.status, outcome.step_res.error_message);
-                        remember_failure(step_idx, failure, outcome.step_res.error_message);
+                        record_step_failure(step_idx, failure, outcome.step_res.error_message);
                     }
                     // Post-commit reporting faults tested outside graph diagnostics still abort step delivery
                     if (outcome.fault_tag == "REPORT_AFTER_COMMIT" || outcome.fault_tag == "REPORT_RESULT_JSON" || outcome.fault_tag == "REPORT_APPEND_STEP") {
@@ -1372,13 +1403,9 @@ int run_workload_with_options(
                 } catch (const std::exception& e) {
                     failed = true;
                     outcome.pre_exec_error = true;
-                    const bool exhausted = dynamic_cast<const std::bad_alloc*>(&e) != nullptr
-                            || dynamic_cast<const NativeResourceLimitException*>(&e) != nullptr;
-                    outcome.pre_exec_failure = exhausted
-                        ? StepFailure{"RESOURCE_LIMIT_ERROR", ExitCode::RESOURCE_LIMIT_ERROR}
-                        : StepFailure{"INPUT_SCHEMA_ERROR", ExitCode::INPUT_PARSE_ERROR};
+                    outcome.pre_exec_failure = pre_execution_failure(e);
                     outcome.pre_exec_message = e.what();
-                    remember_failure(step_idx, outcome.pre_exec_failure, e.what());
+                    record_step_failure(step_idx, outcome.pre_exec_failure, e.what());
                 }
 
                 if (failed) ++failed_steps;
@@ -1387,9 +1414,9 @@ int run_workload_with_options(
                 retained_steps.push_back(std::move(outcome));
                 notify_observer(observer, MeasurementStage::STEP_EXECUTE_END, step_idx, observer_ctx);
 
-                const bool poisoned_or_oom = streaming_engine.get_tx_manager().is_session_poisoned()
-                    || (first_failing_exit == ExitCode::RESOURCE_LIMIT_ERROR);
-                if (stop_for_delivery_fault || (failed && !continue_on_error) || poisoned_or_oom) {
+                const bool terminal_step = streaming_engine.get_tx_manager().is_session_poisoned()
+                    || terminal_resource_step == step_idx;
+                if (stop_for_delivery_fault || (failed && !continue_on_error) || terminal_step) {
                     break;
                 }
             }
@@ -1558,6 +1585,7 @@ int run_workload_with_options(
                 final_exit_code = ExitCode::SUCCESS;
             }
 
+            report_terminal_resource();
             ProfilingTimePoint report_t1 = ProfilingClock::now();
             macro_timing.reporting_wall_ns = std::chrono::duration_cast<ProfilingNanoseconds>(report_t1 - report_t0).count();
             notify_observer(observer, MeasurementStage::REPORTING_END, 0, observer_ctx);

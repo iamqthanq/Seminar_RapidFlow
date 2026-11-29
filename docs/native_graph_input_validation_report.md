@@ -28,6 +28,16 @@ The explicit order witness covers eight cap settings and four order choices. Equ
 
 Standalone native suites ran the measurement seam, resource witness, JSON string tests, and existing engine, neighbor and residual modes. The managed-path controls additionally compared optional NLF and neighbor configurations with JSON, and verified component hashes, exact raw identity, alias rejection, fault rollback, recovery and incomplete publication. The concurrent replacement control confirmed that a run accepted only the expected G bytes. All attempted controls and retries remain in the external package.
 
+## RF42-R1 resource termination
+
+The historical JSON harness and the reviewed Graph harness both derived the resource stop from
+the first aggregate failure. R1 uses the resource result of the current step in both reporting loops.
+A later resource failure stops the stream and carries explicit root metadata, while the first-failure
+category and exit code stay compatible. The configured capacity guard and allocation-failure witness
+were checked with both engines and all three execution purposes. The R1 evidence contains 60 passing
+targeted cases, 104 Graph control attempts and 58 passing hand/supplemental engine rows. NetFlow
+feasibility remains as recorded below. R1 evidence and exact binary identity are linked in Draft PR #43.
+
 ## NetFlow and limits
 
 Two raw and two RF40-registered NewSP NetFlow attempts used the documented query `Nquery150_6/Q_0` at `k=0`. All four passed text and stream validation. Both managed attempts passed codec validation. All four returned `RESOURCE_LIMIT_ERROR` during authoritative graph initialization at 512 MiB address space and a 60 s timeout. Query plan construction and matching were not reached. Peak RSS and elapsed times appear in the evidence. This result limits the freeze recommendation to workloads within the tested resource envelope.
