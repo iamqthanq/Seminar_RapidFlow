@@ -1659,8 +1659,17 @@ def _verify_registered_dataset_semantics(
         fail("Registered native dataset requires numeric_preserved=true in codec and preserve_numeric_codes=true in manifest")
 
     d_map = codec_obj.data_vertex_mapping
-    if d_map.count != len(data.vertices) or any(not d_map.contains_external(v.id) for v in data.vertices):
-        fail("Registered dataset codec data_vertex_mapping universe disagrees with data.graph vertices")
+    if d_map.count != len(data.vertices):
+        fail("Registered dataset codec data_vertex_mapping count disagrees with data.graph vertices")
+    for v in data.vertices:
+        if not d_map.contains_external(v.id):
+            fail(f"Registered dataset vertex ID {v.id} absent from codec data_vertex_mapping")
+        # Enforce exact identity semantics (key == val == v.id; rejects permuted explicit_list e.g. [1, 0, 2])
+        if d_map.to_dense(v.id) != v.id or d_map.to_external(v.id) != v.id:
+            fail(
+                f"Registered dataset codec data_vertex_mapping must preserve exact identity "
+                f"(vertex {v.id} maps dense={d_map.to_dense(v.id)}, external={d_map.to_external(v.id)})"
+            )
 
     base_v = {code: tk[1] for tk, code in codec_obj.vertex_labels.items()}
     base_e = {code: tk[1] for tk, code in codec_obj.edge_labels.items()}
@@ -1675,10 +1684,13 @@ def _verify_registered_dataset_semantics(
         if u.label not in base_e or type(base_e[u.label]) is not int or base_e[u.label] != u.label:
             fail(f"Registered dataset codec edge_labels missing or non-identity for stream update label {u.label}")
 
-    if manifest.get("query_vertex_mapping") is not None:
-        q_ids = decode_id_map(manifest["query_vertex_mapping"], "manifest.query_vertex_mapping")
-        if set(q_ids) != {v.id for v in query.vertices}:
-            fail("Registered dataset manifest query_vertex_mapping disagrees with query.graph vertices")
+    raw_qmap = manifest.get("query_vertex_mapping")
+    if raw_qmap is None:
+        fail("Registered dataset manifest with query.graph must include non-null query_vertex_mapping")
+    q_ids = decode_id_map(raw_qmap, "manifest.query_vertex_mapping")
+    observed_q = {v.id for v in query.vertices}
+    if len(q_ids) != len(query.vertices) or set(q_ids) != observed_q or any(dk != dv for dk, dv in q_ids.items()):
+        fail("Registered dataset manifest query_vertex_mapping must be an exact identity mapping over all query.graph vertices")
 
     full_v = dict(base_v)
     full_e = dict(base_e)

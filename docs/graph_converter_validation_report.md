@@ -51,3 +51,9 @@ All 7 review findings (`R1-F01 .. R1-F07`) were first reproduced as failing test
   - `Ninsertion.graph` (`10,000` updates, `peak_data_edges = 2,859,732`): **`30.30s`**, Peak RSS **`1,255,408 KiB`**, `codec.json = 847 B`, `manifest.json = 1.5 KB`, `native_profile_compatible = true`.
   - `Ndeletion10.graph` (`10,000` updates, `peak_data_edges = 2,857,732`): **`30.83s`**, Peak RSS **`1,244,108 KiB`**, `native_profile_compatible = true`.
 - Raw NetFlow files remain external and unmodified; no binary or raw `.graph` data was copied into Git.
+
+---
+
+## 5. RF40-R2.1 Targeted Correctness Closure (`RF40-R2-F01`)
+- Closed remaining HIGH finding on `8d7f23a` in `_verify_registered_dataset_semantics()` (`scripts/convert_graph_format.py`): registered datasets now enforce exact `key == value` identity across `data_vertex_mapping` (`to_dense(v.id) == v.id == to_external(v.id)`), reject missing/null `query_vertex_mapping` when a query graph is present, and reject permuted `explicit_list` query mappings while preserving `identity`, `raw_identity_sparse`, and valid data-plus-stream registrations without query.
+- **RED -> GREEN Verified (`tests/test_rf40_r2_1_red_green.py`):** `3/3` targeted failure modes reproduced on `8d7f23a` (`NC1`, `NC2`, `NC3` FAIL) -> `9/9 PASS` post-fix; full unit suite **`52/52 PASS`**; **`15/15`** pilot & RF-02 readbacks and historical NetFlow manifest/codec/source digests verified intact (`CV-01 .. CV-16` reconciled verbatim against Section 38).
