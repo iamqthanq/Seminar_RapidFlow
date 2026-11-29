@@ -3,6 +3,7 @@
 
 import argparse
 import copy
+from concurrent.futures import ThreadPoolExecutor
 import csv
 import itertools
 import json
@@ -59,7 +60,7 @@ def execute(directory, name, binary, args, output=None, **options):
     rc, elapsed, rss = run_attempt(directory, name, cmd)
     try:
         result = load(output) if output.exists() else {}
-    except ValueError:
+    except (OSError, ValueError):
         result = {}
     return result, {
         "case": name,
@@ -355,6 +356,30 @@ def run_raw_transactions(base, binary, directory):
     return rows
 
 
+def run_concurrent_reporting(binary, directory):
+    directory.mkdir()
+    workload = base_workload()
+    manifest = convert(directory, workload)
+    output = directory / "shared.json"
+    manifest_doc = load(manifest)
+    sources = [manifest, *(manifest.parent / manifest_doc[k] for k in
+               ("codec_path", "data_graph_path", "query_graph_path", "stream_path"))]
+    prior = {path: sha(path) for path in sources}
+
+    def attempt(i):
+        return execute(directory, f"concurrent_report_{i}", binary, ["--manifest", str(manifest)], output=output)[1]
+
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        rows = list(workers.map(attempt, (1, 2)))
+    result = load(output)
+    valid = (sorted(row["exit"] for row in rows) == [0, 7] and result["status"] == "SUCCESS"
+             and len(result["steps"]) == 2 and all(sha(path) == digest for path, digest in prior.items()))
+    for row in rows:
+        row["status"] = "PASS" if valid else "FAIL"
+    write_rows(directory / "concurrent.csv", rows)
+    return rows
+
+
 def run_ordering(base, binary, directory):
     directory.mkdir()
     rows = []
@@ -467,6 +492,7 @@ def main():
     rows += run_registered(options.current.resolve(), root / "registered")
     rows += run_raw_transactions(options.base.resolve(), options.current.resolve(), root / "transactions")
     rows += run_ordering(options.base.resolve(), options.current.resolve(), root / "ordering")
+    rows += run_concurrent_reporting(options.current.resolve(), root / "concurrent")
     if options.measure:
         rows += run_measurements(options.base.resolve(), options.current.resolve(), root / "measurements")
     failures = [row["case"] for row in rows if row.get("status") == "FAIL"]
