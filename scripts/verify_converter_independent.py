@@ -248,6 +248,58 @@ def _decode_label_table(lbl_obj: Any, name: str) -> dict[int, Any]:
     raise IndependentVerificationError(f"{name}: unrecognized label mapping format")
 
 
+EXEC_CFG_KEYS = ("max_work", "continue_on_error", "allow_recovery")
+
+
+def _verify_exec_cfg_and_case_id(src: dict[str, Any], container: dict[str, Any], label: str) -> None:
+    if "case_id" not in container:
+        raise IndependentVerificationError(f"{label} missing case_id")
+    m_cid = container["case_id"]
+    if type(m_cid) is not type(src["case_id"]) or m_cid != src["case_id"]:
+        raise IndependentVerificationError(
+            f"{label} case_id mismatch: bundle={m_cid!r} vs source={src['case_id']!r}"
+        )
+
+    raw_extras = container.get("source_extra_fields")
+    if raw_extras is None:
+        meta_extras: dict[str, Any] = {}
+    elif not isinstance(raw_extras, dict):
+        raise IndependentVerificationError(f"{label} source_extra_fields must be a JSON object")
+    else:
+        meta_extras = raw_extras
+
+    src_exec = src["exec_cfg"]
+    meta_exec = {kcfg: meta_extras[kcfg] for kcfg in EXEC_CFG_KEYS if kcfg in meta_extras}
+    if set(meta_exec) != set(src_exec):
+        raise IndependentVerificationError(
+            f"{label} execution config keys mismatch: bundle={sorted(meta_exec)} vs source={sorted(src_exec)}"
+        )
+    for kcfg, vcfg in src_exec.items():
+        if type(meta_exec[kcfg]) is not type(vcfg) or meta_exec[kcfg] != vcfg:
+            raise IndependentVerificationError(
+                f"{label} execution config mismatch on {kcfg}: bundle={meta_exec[kcfg]!r} vs source={vcfg!r}"
+            )
+
+
+def _check_base_data_stream_labels(
+    g_verts: dict[int, int],
+    g_edges: list[tuple[int, int, int]],
+    st_updates: list[tuple[str, int, int, int]],
+    base_v_map: dict[int, Any],
+    base_e_map: dict[int, Any],
+    label: str,
+) -> None:
+    for d, lc in g_verts.items():
+        if lc not in base_v_map:
+            raise IndependentVerificationError(f"{label}: data vertex {d} label code {lc} absent from base codec")
+    for u, v, lc in g_edges:
+        if lc not in base_e_map:
+            raise IndependentVerificationError(f"{label}: data edge ({u},{v}) label code {lc} absent from base codec")
+    for idx, (_op, u, v, lc) in enumerate(st_updates):
+        if lc not in base_e_map:
+            raise IndependentVerificationError(f"{label}: stream[{idx}] ({u},{v}) label code {lc} absent from base codec")
+
+
 def verify_bundle_against_source(
     source_path: Path,
     bundle_dir: Path,
@@ -326,16 +378,14 @@ def verify_bundle_against_source(
         if _sha256_bytes(stream_path.read_bytes()) != file_hashes_man.get("stream_update"):
             raise IndependentVerificationError("Manifest stream_update SHA-256 mismatch")
 
-        # Verify execution config parity against source JSON
-        meta_extras = man.get("source_extra_fields") or {}
-        for kcfg, vcfg in src["exec_cfg"].items():
-            if kcfg not in meta_extras or meta_extras[kcfg] != vcfg or type(meta_extras[kcfg]) is not type(vcfg):
-                raise IndependentVerificationError(f"Manifest execution config mismatch on {kcfg}")
+        # Verify execution config & case_id parity against source JSON (bidirectional)
+        _verify_exec_cfg_and_case_id(src, man, "Manifest")
 
         g_id_map = _decode_id_table(codec_doc["data_vertex_mapping"], set(g_verts), "codec.data_vertices")
         q_id_map = _decode_id_table(man["query_vertex_mapping"], set(q_verts), "manifest.query_vertices")
         v_lbl_map = _decode_label_table(codec_doc["vertex_label_mapping"], "codec.vlabels")
         e_lbl_map = _decode_label_table(codec_doc["edge_label_mapping"], "codec.elabels")
+        _check_base_data_stream_labels(g_verts, g_edges, st_updates, v_lbl_map, e_lbl_map, "Dataset manifest")
         # Merge any query-local extensions (MUST NOT collide with dataset codes!)
         for scope_name, base_map in (("vertex", v_lbl_map), ("edge", e_lbl_map)):
             ext_tbl = (man.get("query_label_extensions") or {}).get(scope_name)
@@ -377,10 +427,7 @@ def verify_bundle_against_source(
             raise IndependentVerificationError(f"Metadata k must be exact integer, got {meta.get('k')!r}")
         k_val = meta["k"]
 
-        meta_extras = meta.get("source_extra_fields") or {}
-        for kcfg, vcfg in src["exec_cfg"].items():
-            if kcfg not in meta_extras or meta_extras[kcfg] != vcfg or type(meta_extras[kcfg]) is not type(vcfg):
-                raise IndependentVerificationError(f"Metadata execution config mismatch on {kcfg}")
+        _verify_exec_cfg_and_case_id(src, meta, "Metadata")
 
         mver = meta["metadata_version"]
         if mver == "if2-step2.2-v1":
@@ -393,6 +440,7 @@ def verify_bundle_against_source(
             q_id_map = _decode_id_table(meta["id_mapping"]["Q"], set(q_verts), "v2.id.Q")
             v_lbl_map = _decode_label_table(meta["label_mapping"]["vertex"], "v2.lbl.v")
             e_lbl_map = _decode_label_table(meta["label_mapping"]["edge"], "v2.lbl.e")
+            _check_base_data_stream_labels(g_verts, g_edges, st_updates, v_lbl_map, e_lbl_map, "v2 metadata")
             # Merge query-only extensions if stored under v2 dataset-aware lossless
             for scope_name, base_map in (("vertex", v_lbl_map), ("edge", e_lbl_map)):
                 ext_tbl = (meta.get("query_label_extensions") or {}).get(scope_name)

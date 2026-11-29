@@ -22,6 +22,9 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
+import tempfile
+import time
 from typing import Any, Callable
 
 from converter_codec import (
@@ -406,6 +409,41 @@ def _hash_lines_in_memory(lines_iter, encoding: str = "ascii") -> tuple[str, int
     return hasher.hexdigest(), total
 
 
+def _acquire_exclusive_lock(lock_path: Path, *, wait_seconds: float = 0.0, err_message: str = "") -> None:
+    """Acquire exclusive lock via O_CREAT|O_EXCL, optionally waiting up to wait_seconds."""
+    deadline = time.monotonic() + max(0.0, wait_seconds)
+    while True:
+        try:
+            fd = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            os.close(fd)
+            return
+        except FileExistsError:
+            if wait_seconds <= 0.0 or time.monotonic() >= deadline:
+                fail(err_message or f"Concurrent lock active at {lock_path}; refusing unsafe write")
+            time.sleep(0.01)
+
+
+def _verify_existing_regular_hash(target_path: Path, expected_digest: str, verify_identical: bool, label: str) -> tuple[str, int, str]:
+    if target_path.is_symlink() or not target_path.is_file():
+        fail(f"Refusing non-regular file target: {target_path}")
+    ex_hash = hashlib.sha256()
+    ex_size = 0
+    with target_path.open("rb") as fh:
+        while True:
+            chunk = fh.read(1024 * 1024)
+            if not chunk:
+                break
+            ex_hash.update(chunk)
+            ex_size += len(chunk)
+    actual_digest = ex_hash.hexdigest()
+    if verify_identical and actual_digest != expected_digest:
+        fail(
+            f"{label} mismatch at {target_path}: existing file differs "
+            f"({actual_digest[:12]} vs {expected_digest[:12]}). Do not reuse incompatible IDs/codec!"
+        )
+    return actual_digest, ex_size, "reused_verified"
+
+
 def _write_shared_artifact_or_verify_identical(
     target_path: Path,
     lines_iter_factory: Callable[[], Any],
@@ -416,58 +454,53 @@ def _write_shared_artifact_or_verify_identical(
     atomically via temporary staging + lock file if absent, OR verify exact
     SHA-256 identity in streaming RAM without touching temp disk if already present!
     """
+    if os.path.islink(target_path):
+        fail(f"Refusing symlink target: {target_path}")
     target_path = target_path.resolve()
     target_path.parent.mkdir(parents=True, exist_ok=True)
-    lock_path = target_path.with_suffix(target_path.suffix + ".lock")
-    try:
-        fd = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-        os.close(fd)
-    except FileExistsError:
-        fail(f"Concurrent lock active at {lock_path}; refusing unsafe write")
+    digest, _ = _hash_lines_in_memory(lines_iter_factory(), encoding="ascii")
 
-    tmp_path: Path | None = None
+    if os.path.lexists(target_path):
+        return _verify_existing_regular_hash(target_path, digest, verify_identical, "Dataset immutable artifact")
+
+    lock_path = target_path.with_suffix(target_path.suffix + ".lock")
+    _acquire_exclusive_lock(
+        lock_path,
+        wait_seconds=2.0,
+        err_message=f"Concurrent lock active at {lock_path}; refusing unsafe write",
+    )
+
+    stage_dir: Path | None = None
     try:
         if os.path.lexists(target_path):
-            if target_path.is_symlink() or not target_path.is_file():
-                fail(f"Refusing non-regular file target: {target_path}")
-            digest, _ = _hash_lines_in_memory(lines_iter_factory(), encoding="ascii")
-            ex_hash = hashlib.sha256()
-            ex_size = 0
-            with target_path.open("rb") as fh:
-                while True:
-                    chunk = fh.read(1024 * 1024)
-                    if not chunk:
-                        break
-                    ex_hash.update(chunk)
-                    ex_size += len(chunk)
-            if verify_identical and ex_hash.hexdigest() != digest:
-                fail(
-                    f"Dataset immutable artifact mismatch at {target_path}: existing file differs "
-                    f"from newly encoded bytes ({ex_hash.hexdigest()[:12]} vs {digest[:12]}). "
-                    "Do not reuse incompatible IDs/codec across different G or S!"
-                )
-            return ex_hash.hexdigest(), ex_size, "reused_verified"
-
-        stage_dir = target_path.parent
-        tmp_name = f".rf40-tmp-{os.getpid()}-{target_path.name}"
-        tmp_path = stage_dir / tmp_name
-        if os.path.lexists(tmp_path):
-            tmp_path.unlink()
-        digest, size = write_lines_hashed(tmp_path, lines_iter_factory(), encoding="ascii")
+            return _verify_existing_regular_hash(target_path, digest, verify_identical, "Dataset immutable artifact")
+        stage_dir = Path(tempfile.mkdtemp(prefix=".rf40-tmp-", dir=target_path.parent))
+        tmp_path = stage_dir / target_path.name
+        written_digest, size = write_lines_hashed(tmp_path, lines_iter_factory(), encoding="ascii")
         tmp_path.replace(target_path)
-        tmp_path = None
-        return digest, size, "created"
+        return written_digest, size, "created"
     finally:
-        if tmp_path is not None and os.path.lexists(tmp_path):
-            tmp_path.unlink()
+        if stage_dir is not None:
+            shutil.rmtree(stage_dir, ignore_errors=True)
         if lock_path.exists():
             lock_path.unlink()
 
 
-def _write_shared_bytes_or_verify_identical(target_path: Path, content: bytes) -> tuple[str, int, str]:
+def _write_shared_bytes_or_verify_identical(
+    target_path: Path,
+    content: bytes,
+    *,
+    max_bytes: int | None = None,
+) -> tuple[str, int, str]:
+    if os.path.islink(target_path):
+        fail(f"Refusing symlink target: {target_path}")
+    if max_bytes is not None and len(content) > max_bytes:
+        fail(f"Shared metadata size {len(content)} bytes exceeds max_metadata_bytes={max_bytes}")
     target_path = target_path.resolve()
     target_path.parent.mkdir(parents=True, exist_ok=True)
     digest = sha256_hex(content)
+
+    # Fast read-only path: immutable shared target already exists -> verify SHA-256 without lock contention
     if os.path.lexists(target_path):
         if target_path.is_symlink() or not target_path.is_file():
             fail(f"Refusing non-regular target: {target_path}")
@@ -475,15 +508,29 @@ def _write_shared_bytes_or_verify_identical(target_path: Path, content: bytes) -
         if sha256_hex(existing_bytes) != digest:
             fail(f"Dataset shared metadata mismatch at {target_path}")
         return digest, len(existing_bytes), "reused_verified"
-    tmp_path = target_path.parent / f".rf40-tmp-{os.getpid()}-{target_path.name}"
+
+    # Stage inside invocation-unique temp dir FIRST so concurrent barrier tests stage cleanly
+    stage_dir = Path(tempfile.mkdtemp(prefix=".rf40-shbyte-", dir=target_path.parent))
     try:
-        write_bytes_hashed(tmp_path, content)
-        tmp_path.replace(target_path)
-    except Exception:
-        if tmp_path.exists():
-            tmp_path.unlink()
-        raise
-    return digest, len(content), "created"
+        tmp_file = stage_dir / target_path.name
+        write_bytes_hashed(tmp_file, content)
+
+        lock_path = target_path.with_suffix(target_path.suffix + ".lock")
+        _acquire_exclusive_lock(
+            lock_path,
+            wait_seconds=2.0,
+            err_message=f"Concurrent lock active at {lock_path}; refusing unsafe shared metadata write",
+        )
+        try:
+            if os.path.lexists(target_path):
+                return _verify_existing_regular_hash(target_path, digest, True, "Dataset shared metadata")
+            tmp_file.replace(target_path)
+            return digest, len(content), "created"
+        finally:
+            if lock_path.exists():
+                lock_path.unlink()
+    finally:
+        shutil.rmtree(stage_dir, ignore_errors=True)
 
 
 def write_dataset_mode(
@@ -509,9 +556,10 @@ def write_dataset_mode(
       <dataset_dir>/queries/<query_id>/query.graph
       <dataset_dir>/runs/<run_slug>/manifest.json
     """
+    if os.path.islink(dataset_dir):
+        fail(f"Refusing symlink dataset directory: {dataset_dir}")
     dataset_dir = dataset_dir.resolve()
     dataset_dir.mkdir(parents=True, exist_ok=True)
-    ds_id = dataset_id or dataset_dir.name
     st_id = stream_id or "default"
     q_id = query_id or slugify(f"{workload.schema}_{workload.case_id}")
 
@@ -526,13 +574,27 @@ def write_dataset_mode(
             fail(f"Native strict rejection: invalid execution config: {apx_pre['execution_config_violations']}")
 
     default_codec_file = dataset_dir / "codec.json"
+    if codec_path is not None and os.path.islink(codec_path):
+        fail(f"Refusing symlink --codec path: {codec_path}")
     resolved_codec_file = codec_path.resolve() if codec_path is not None else default_codec_file
 
     if os.path.lexists(resolved_codec_file):
         base_codec = DatasetCodec.from_json_file(resolved_codec_file, max_bytes=limits.max_metadata_bytes)
+        if base_codec.data_vertex_mapping.raw_identity_sparse:
+            fail(
+                f"Codec at {resolved_codec_file} uses raw_identity_sparse (from by-reference register-dataset) "
+                "and cannot be supplied to dense json-to-graph encoding"
+            )
+        if dataset_id is not None and dataset_id != base_codec.dataset_id:
+            fail(
+                f"Dataset identity mismatch: supplied --dataset-id {dataset_id!r} != existing codec dataset_id "
+                f"{base_codec.dataset_id!r}"
+            )
+        ds_id = base_codec.dataset_id
     elif codec_path is not None:
         fail(f"Supplied --codec path does not exist: {codec_path}")
     else:
+        ds_id = dataset_id or dataset_dir.name
         data_ext_ids = [v.id for v in workload.data.vertices]
         data_v_lbls = {typed_key(v.label) for v in workload.data.vertices}
         data_e_lbls = {typed_key(e.label) for e in workload.data.edges}
@@ -540,9 +602,9 @@ def write_dataset_mode(
         base_codec = DatasetCodec.build_from_data_and_stream(
             ds_id, data_ext_ids, data_v_lbls, data_e_lbls, preserve_numeric=preserve_numeric_codes
         )
-        base_codec.write_exclusive_new_or_verify(resolved_codec_file)
+        base_codec.write_exclusive_new_or_verify(resolved_codec_file, max_bytes=limits.max_metadata_bytes)
 
-    # Verify dataset data vertices exist in base_codec without mutating base_codec!
+    # Verify full dataset data vertex universe against base_codec (not count alone!)
     g_ext_ids = [v.id for v in workload.data.vertices]
     for ext_id in g_ext_ids:
         _ = base_codec.data_vertex_mapping.to_dense(ext_id)
@@ -575,7 +637,7 @@ def write_dataset_mode(
         if extended is not base_codec:
             active_codec = extended
             active_codec_file = dataset_dir / f"codec_v{active_codec.codec_version}.json"
-            active_codec.write_exclusive_new_or_verify(active_codec_file)
+            active_codec.write_exclusive_new_or_verify(active_codec_file, max_bytes=limits.max_metadata_bytes)
         full_v, full_e = active_codec.vertex_labels, active_codec.edge_labels
         q_extensions = {"vertex": {}, "edge": {}}
     else:
@@ -679,7 +741,7 @@ def write_dataset_mode(
     run_dir_parent = dataset_dir / "runs"
     run_dir = run_dir_parent / f"{run_id_base}_{run_suffix}"
 
-    # Externalize shared dataset archival layout (RF40-F08) so per-run manifest.json stays O(|Q|)!
+    # Externalize shared dataset archival layout (RF40-F08 + R1-F07 content-addressed layout identity!)
     ds_layout_obj = {
         "layout_schema": "rf40-dataset-layout-v1",
         "data_graph_sha256": data_sha,
@@ -688,8 +750,13 @@ def write_dataset_mode(
         "updates": updates_layout,
     }
     ds_layout_bytes = (json.dumps(ds_layout_obj, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False) + "\n").encode("utf-8")
-    layout_file = dataset_dir / "layouts" / f"{data_sha[:12]}_{stream_sha[:12]}_layout.json"
-    layout_sha, _layout_bytes_len, _layout_state = _write_shared_bytes_or_verify_identical(layout_file, ds_layout_bytes)
+    if len(ds_layout_bytes) > limits.max_metadata_bytes:
+        fail(f"Dataset layout size {len(ds_layout_bytes)} exceeds max_metadata_bytes={limits.max_metadata_bytes}")
+    layout_content_sha = sha256_hex(ds_layout_bytes)
+    layout_file = dataset_dir / "layouts" / f"{data_sha[:12]}_{stream_sha[:12]}_{layout_content_sha[:16]}_layout.json"
+    layout_sha, _layout_bytes_len, _layout_state = _write_shared_bytes_or_verify_identical(
+        layout_file, ds_layout_bytes, max_bytes=limits.max_metadata_bytes
+    )
 
     codec_sha_disk = sha256_hex(active_codec_file.read_bytes())
 
@@ -746,6 +813,8 @@ def write_dataset_mode(
     }
 
     manifest_bytes = (json.dumps(manifest, ensure_ascii=False, sort_keys=True, indent=2, allow_nan=False) + "\n").encode("utf-8")
+    if len(manifest_bytes) > limits.max_metadata_bytes:
+        fail(f"Run manifest size {len(manifest_bytes)} exceeds max_metadata_bytes={limits.max_metadata_bytes}")
 
     def stage_run(staging: Path) -> tuple[list[str], str]:
         write_bytes_hashed(staging / ".rf40-managed", b'{"schema":"rf40-managed-v1","kind":"dataset_run"}\n')
@@ -1006,7 +1075,7 @@ def register_existing_graph_dataset(
     )
 
     q_id_map = IdMap.from_external_ids(q_verts.keys(), raw_identity=True) if query_graph is not None else None
-    codec_bytes = (json.dumps(codec.to_dict(), ensure_ascii=False, sort_keys=True, indent=2, allow_nan=False) + "\n").encode("utf-8")
+    codec_bytes = codec.serialize_json_bytes()
     if len(codec_bytes) > limits.max_metadata_bytes:
         fail(f"Codec size {len(codec_bytes)} exceeds max_metadata_bytes={limits.max_metadata_bytes}")
     codec_sha = sha256_hex(codec_bytes)
@@ -1057,23 +1126,40 @@ def register_existing_graph_dataset(
     if len(manifest_bytes) > limits.max_metadata_bytes:
         fail(f"Manifest size {len(manifest_bytes)} exceeds max_metadata_bytes={limits.max_metadata_bytes}")
 
-    # Atomic staged publication inside output_dir (codec.json + .rf40-managed first, manifest.json LAST)
+    # Concurrent-safe, symlink-safe staged publication (R1-F06):
+    # 1) Stage inside invocation-unique temp dir.
+    # 2) Acquire exclusive .rf40-register.lock (O_CREAT|O_EXCL).
+    # 3) Re-verify inside lock that codec.json/manifest.json/.rf40-managed do not exist, then rename cleanly.
+    if os.path.islink(output_dir):
+        fail(f"Refusing symlink registered output directory: {output_dir}")
     output_dir.mkdir(parents=True, exist_ok=True)
-    tmp_codec = output_dir / f".rf40-tmp-{os.getpid()}-codec.json"
-    tmp_managed = output_dir / f".rf40-tmp-{os.getpid()}-managed"
-    tmp_manifest = output_dir / f".rf40-tmp-{os.getpid()}-manifest.json"
+    stage_dir = Path(tempfile.mkdtemp(prefix=".rf40-regstage-", dir=output_dir))
     try:
-        write_bytes_hashed(tmp_codec, codec_bytes)
-        write_bytes_hashed(tmp_managed, b'{"schema":"rf40-managed-v1","kind":"registered_native_dataset"}\n')
-        write_bytes_hashed(tmp_manifest, manifest_bytes)
-        tmp_codec.replace(output_dir / "codec.json")
-        tmp_managed.replace(output_dir / ".rf40-managed")
-        tmp_manifest.replace(output_dir / "manifest.json")
-    except Exception:
-        for p in (tmp_codec, tmp_managed, tmp_manifest):
-            if os.path.lexists(p):
-                p.unlink()
-        raise
+        st_codec = stage_dir / "codec.json"
+        st_managed = stage_dir / ".rf40-managed"
+        st_manifest = stage_dir / "manifest.json"
+        write_bytes_hashed(st_codec, codec_bytes)
+        write_bytes_hashed(st_managed, b'{"schema":"rf40-managed-v1","kind":"registered_native_dataset"}\n')
+        write_bytes_hashed(st_manifest, manifest_bytes)
+
+        lock_path = output_dir / ".rf40-register.lock"
+        try:
+            fd = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            os.close(fd)
+        except FileExistsError:
+            fail(f"Concurrent registration lock active at {lock_path}; refusing conflicting overwrite")
+        try:
+            for req_name in ("manifest.json", "codec.json", ".rf40-managed"):
+                if os.path.lexists(output_dir / req_name):
+                    fail(f"Output already exists ({req_name}); refusing to overwrite registered dataset at {output_dir}")
+            st_codec.replace(output_dir / "codec.json")
+            st_managed.replace(output_dir / ".rf40-managed")
+            st_manifest.replace(output_dir / "manifest.json")
+        finally:
+            if lock_path.exists():
+                lock_path.unlink()
+    finally:
+        shutil.rmtree(stage_dir, ignore_errors=True)
 
     return {
         "mode": "register-dataset",

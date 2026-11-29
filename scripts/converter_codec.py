@@ -12,6 +12,7 @@ Provides:
 """
 from __future__ import annotations
 
+from bisect import bisect_left
 from dataclasses import dataclass, field
 import hashlib
 import json
@@ -160,14 +161,34 @@ class IdMap:
         dmap = {ext: idx for idx, ext in enumerate(ext_sorted)}
         return cls(is_identity=False, count=n, ext_by_dense=ext_sorted, dense_by_ext=dmap, raw_identity_sparse=False)
 
+    def contains_external(self, ext_id: int) -> bool:
+        if self.is_identity:
+            return 0 <= ext_id < self.count
+        if self.raw_identity_sparse:
+            assert self.ext_by_dense is not None
+            idx = bisect_left(self.ext_by_dense, ext_id)
+            return idx < len(self.ext_by_dense) and self.ext_by_dense[idx] == ext_id
+        assert self.dense_by_ext is not None
+        return ext_id in self.dense_by_ext
+
     def to_dense(self, ext_id: int) -> int:
-        if self.is_identity or self.raw_identity_sparse:
+        if self.is_identity:
+            if not (0 <= ext_id < self.count):
+                fail(f"Vertex ID {ext_id} is outside dataset identity universe 0..{self.count - 1}")
+            return ext_id
+        if self.raw_identity_sparse:
+            if not self.contains_external(ext_id):
+                fail(f"Vertex ID {ext_id} is outside raw_identity_sparse universe")
             return ext_id
         assert self.dense_by_ext is not None
+        if ext_id not in self.dense_by_ext:
+            fail(f"Vertex ID {ext_id} is outside dataset explicit_list universe")
         return self.dense_by_ext[ext_id]
 
     def to_external(self, dense_id: int) -> int:
-        if self.is_identity or self.raw_identity_sparse:
+        if self.is_identity:
+            return dense_id
+        if self.raw_identity_sparse:
             return dense_id
         assert self.ext_by_dense is not None
         return self.ext_by_dense[dense_id]
@@ -338,6 +359,9 @@ class DatasetCodec:
     """
     Dataset-level immutable snapshot codec (rf40-codec-v1).
     Data vertex IDs and data+stream label namespaces are completely decoupled from Q.
+    `numeric_preserved=True` means strict numeric identity (`type(val) is int and code == val`)
+    across ALL labels in the snapshot. Mixed append-only extensions preserve earlier numeric
+    codes (`numeric_prefix_preserved=True`) and set `numeric_preserved=False`.
     """
     dataset_id: str
     codec_version: int
@@ -345,6 +369,7 @@ class DatasetCodec:
     vertex_labels: dict[tuple[str, Label], int]
     edge_labels: dict[tuple[str, Label], int]
     numeric_preserved: bool = False
+    numeric_prefix_preserved: bool = False
     parent_codec_sha256: str | None = None
     codec_sha256: str = ""
 
@@ -367,10 +392,12 @@ class DatasetCodec:
         ext_v: dict[tuple[str, Label], int] = {}
         ext_e: dict[tuple[str, Label], int] = {}
 
+        preserve_prefix = self.numeric_preserved or self.numeric_prefix_preserved
+
         cur_v = self.next_vertex_code()
         for tk in sorted(q_v_labels):
             if tk not in full_v:
-                if self.numeric_preserved and tk[0] == "int" and 0 <= tk[1] <= MAX_NATIVE_COUNT and tk[1] not in set(full_v.values()):
+                if preserve_prefix and tk[0] == "int" and 0 <= tk[1] <= MAX_NATIVE_COUNT and tk[1] not in set(full_v.values()):
                     code = tk[1]
                 else:
                     code = max(cur_v, (max(full_v.values()) + 1) if full_v else 0)
@@ -382,7 +409,7 @@ class DatasetCodec:
         cur_e = self.next_edge_code()
         for tk in sorted(q_e_labels):
             if tk not in full_e:
-                if self.numeric_preserved and tk[0] == "int" and 0 <= tk[1] <= MAX_NATIVE_COUNT and tk[1] not in set(full_e.values()):
+                if preserve_prefix and tk[0] == "int" and 0 <= tk[1] <= MAX_NATIVE_COUNT and tk[1] not in set(full_e.values()):
                     code = tk[1]
                 else:
                     code = max(cur_e, (max(full_e.values()) + 1) if full_e else 0)
@@ -398,42 +425,52 @@ class DatasetCodec:
     ) -> "DatasetCodec":
         """
         Creates a NEW immutable codec snapshot (version + 1) preserving ALL prior codes verbatim
-        and appending new labels deterministically at the tail. Never mutates old snapshot.
+        and appending new labels deterministically at the tail (R1-F03).
         """
         v_map = dict(self.vertex_labels)
         e_map = dict(self.edge_labels)
         changed = False
+        preserve_prefix = self.numeric_preserved or self.numeric_prefix_preserved
 
-        cur_v = (max(v_map.values()) + 1) if v_map else 0
+        used_v = set(v_map.values())
+        cur_v = (max(used_v) + 1) if used_v else 0
         for tk in sorted(new_v_labels):
             if tk not in v_map:
                 changed = True
-                if self.numeric_preserved and tk[0] == "int" and 0 <= tk[1] <= MAX_NATIVE_COUNT and tk[1] not in set(v_map.values()):
+                if preserve_prefix and tk[0] == "int" and 0 <= tk[1] <= MAX_NATIVE_COUNT and tk[1] not in used_v:
                     code = tk[1]
                 else:
+                    while cur_v in used_v:
+                        cur_v += 1
                     code = cur_v
                     cur_v += 1
                 check_capacity(code + 1, 0)
                 v_map[tk] = code
-                if code >= cur_v:
-                    cur_v = code + 1
+                used_v.add(code)
 
-        cur_e = (max(e_map.values()) + 1) if e_map else 0
+        used_e = set(e_map.values())
+        cur_e = (max(used_e) + 1) if used_e else 0
         for tk in sorted(new_e_labels):
             if tk not in e_map:
                 changed = True
-                if self.numeric_preserved and tk[0] == "int" and 0 <= tk[1] <= MAX_NATIVE_COUNT and tk[1] not in set(e_map.values()):
+                if preserve_prefix and tk[0] == "int" and 0 <= tk[1] <= MAX_NATIVE_COUNT and tk[1] not in used_e:
                     code = tk[1]
                 else:
+                    while cur_e in used_e:
+                        cur_e += 1
                     code = cur_e
                     cur_e += 1
                 check_capacity(code + 1, 0)
                 e_map[tk] = code
-                if code >= cur_e:
-                    cur_e = code + 1
+                used_e.add(code)
 
         if not changed:
             return self
+
+        all_v_num = all(t == "int" and 0 <= val <= MAX_NATIVE_COUNT and code == val for (t, val), code in v_map.items())
+        all_e_num = all(t == "int" and 0 <= val <= MAX_NATIVE_COUNT and code == val for (t, val), code in e_map.items())
+        still_pure_numeric = bool((self.numeric_preserved or (not self.vertex_labels and not self.edge_labels)) and all_v_num and all_e_num)
+        prefix_kept = bool(preserve_prefix and not still_pure_numeric)
 
         extended = DatasetCodec(
             dataset_id=self.dataset_id,
@@ -441,7 +478,8 @@ class DatasetCodec:
             data_vertex_mapping=self.data_vertex_mapping,
             vertex_labels=v_map,
             edge_labels=e_map,
-            numeric_preserved=self.numeric_preserved,
+            numeric_preserved=still_pure_numeric,
+            numeric_prefix_preserved=prefix_kept,
             parent_codec_sha256=self.codec_sha256 or self.compute_sha256(),
         )
         extended.codec_sha256 = extended.compute_sha256()
@@ -457,6 +495,8 @@ class DatasetCodec:
             "vertex_label_mapping": label_table_to_compact_json(self.vertex_labels),
             "edge_label_mapping": label_table_to_compact_json(self.edge_labels),
         }
+        if self.numeric_prefix_preserved:
+            doc["numeric_prefix_preserved"] = True
         if self.parent_codec_sha256 is not None:
             doc["parent_codec_sha256"] = self.parent_codec_sha256
         return doc
@@ -476,17 +516,16 @@ class DatasetCodec:
         id_map = IdMap.from_external_ids(data_ext_ids_iter)
         v_map = _assign_label_codes(data_v_labels, preserve_numeric=preserve_numeric)
         e_map = _assign_label_codes(data_and_stream_e_labels, preserve_numeric=preserve_numeric)
+        all_v_num = not data_v_labels or all(t == "int" and 0 <= v <= MAX_NATIVE_COUNT for t, v in data_v_labels)
+        all_e_num = not data_and_stream_e_labels or all(t == "int" and 0 <= v <= MAX_NATIVE_COUNT for t, v in data_and_stream_e_labels)
         c = cls(
             dataset_id=dataset_id,
             codec_version=1,
             data_vertex_mapping=id_map,
             vertex_labels=v_map,
             edge_labels=e_map,
-            numeric_preserved=bool(
-                preserve_numeric
-                and (not data_v_labels or all(t == "int" and v >= 0 for t, v in data_v_labels))
-                and (not data_and_stream_e_labels or all(t == "int" and v >= 0 for t, v in data_and_stream_e_labels))
-            ),
+            numeric_preserved=bool(preserve_numeric and all_v_num and all_e_num),
+            numeric_prefix_preserved=bool(preserve_numeric and not (all_v_num and all_e_num)),
         )
         c.codec_sha256 = c.compute_sha256()
         return c
@@ -538,8 +577,8 @@ class DatasetCodec:
         doc = obj(load_json_strict_codec(text, str(path.name)), "codec")
         allowed_keys = {
             "codec_schema", "dataset_id", "codec_version", "numeric_preserved",
-            "data_vertex_mapping", "vertex_label_mapping", "edge_label_mapping",
-            "parent_codec_sha256",
+            "numeric_prefix_preserved", "data_vertex_mapping",
+            "vertex_label_mapping", "edge_label_mapping", "parent_codec_sha256",
         }
         unknown = set(doc) - allowed_keys
         if unknown:
@@ -557,6 +596,9 @@ class DatasetCodec:
         num_pres = doc["numeric_preserved"]
         if type(num_pres) is not bool:
             fail("codec.numeric_preserved must be boolean")
+        prefix_pres = doc.get("numeric_prefix_preserved", False)
+        if type(prefix_pres) is not bool:
+            fail("codec.numeric_prefix_preserved must be boolean")
         parent_sha = doc.get("parent_codec_sha256")
         if ver > 1:
             if parent_sha is None:
@@ -601,17 +643,22 @@ class DatasetCodec:
             vertex_labels={typed_key(val): code for code, val in v_inv.items()},
             edge_labels={typed_key(val): code for code, val in e_inv.items()},
             numeric_preserved=num_pres,
+            numeric_prefix_preserved=prefix_pres,
             parent_codec_sha256=parent_sha,
         )
         c.codec_sha256 = c.compute_sha256()
         return c
 
-    def write_exclusive_new_or_verify(self, path: Path) -> str:
+    def write_exclusive_new_or_verify(self, path: Path, *, max_bytes: int | None = None) -> str:
         """
         Writes codec atomically if nonexistent, or verifies exact equality with existing snapshot.
         Uses exclusive file lock / O_CREAT|O_EXCL to prevent concurrent corruption.
         """
-        content = (json.dumps(self.to_dict(), ensure_ascii=False, sort_keys=True, indent=2, allow_nan=False) + "\n").encode("utf-8")
+        if path.is_symlink():
+            fail(f"Refusing symlink codec target: {path}")
+        content = self.serialize_json_bytes()
+        if max_bytes is not None and len(content) > max_bytes:
+            fail(f"Codec size {len(content)} bytes exceeds max_metadata_bytes={max_bytes}")
         digest = sha256_hex(content)
         path.parent.mkdir(parents=True, exist_ok=True)
         lock_path = path.with_suffix(path.suffix + ".lock")
@@ -622,7 +669,9 @@ class DatasetCodec:
             fail(f"Concurrent codec lock active at {lock_path}; refusing unsafe mutation")
         try:
             if os.path.lexists(path):
-                existing = DatasetCodec.from_json_file(path)
+                if path.is_symlink() or not path.is_file():
+                    fail(f"Refusing non-regular codec target: {path}")
+                existing = DatasetCodec.from_json_file(path, max_bytes=max_bytes)
                 if existing.compute_sha256() != self.compute_sha256():
                     fail(
                         f"Frozen codec snapshot mismatch at {path} (v{existing.codec_version} vs v{self.codec_version}); "
@@ -645,3 +694,10 @@ class DatasetCodec:
         finally:
             if lock_path.exists():
                 lock_path.unlink()
+
+    def serialize_json_bytes(self) -> bytes:
+        if len(self.data_vertex_mapping.ext_by_dense or ()) > 10000:
+            txt = json.dumps(self.to_dict(), ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False) + "\n"
+        else:
+            txt = json.dumps(self.to_dict(), ensure_ascii=False, sort_keys=True, indent=2, allow_nan=False) + "\n"
+        return txt.encode("utf-8")

@@ -9,7 +9,8 @@ Công cụ này chuyển đổi hai chiều giữa các định dạng JSON củ
 Gồm 3 lệnh con:
 1. `json-to-graph`: Chuyển 1 workload JSON/JSONL sang văn bản RapidFlow.
    - Mặc định (`--mode lossless`): tạo thư mục độc lập với `rf40-meta-v2` (`metadata.json` nén gọn).
-   - `--mode dataset`: dùng chung `data.graph`, `streams/<stream_id>.update` và `codec.json` ổn định qua nhiều `(Q, k)`, lưu mỗi query tại `queries/<query_id>/query.graph` và từng lần chạy tại `runs/<run_id>/manifest.json`.
+   - `--mode dataset`: dùng chung `data.graph`, `streams/<stream_id>.update`, `layouts/<d12>_<s12>_<l16>_layout.json`, và `codec.json` ổn định qua nhiều `(Q, k)`, lưu mỗi query tại `queries/<query_id>/query.graph` và từng lần chạy tại `runs/<run_id>/manifest.json`.
+   - Khi dùng `--codec` với codec thuộc `raw_identity_sparse` (từ `register-dataset` trên đồ thị rải rác), `json-to-graph --mode lossless` và `--mode dataset` sẽ từ chối tái sử dụng codec không khớp không gian ID đặc `0..N-1`.
 2. `graph-to-json`: Phục hồi JSON gốc từ bundle lossless (`rf40-meta-v2` hoặc legacy `if2-step2.2-v1`), từ run directory dataset mode (`manifest.json`), hoặc chuyển trực tiếp `.graph`/`.update` thuần sang APX JSON với `--k`.
 3. `register-dataset`: Kiểm tra tính hợp lệ và tạo `codec.json` + `manifest.json` trực tiếp trên cặp file `.graph` / `.update` gốc (không cần qua JSON).
 
@@ -81,7 +82,7 @@ python3 -B scripts/convert_graph_format.py json-to-graph \
 
 Nếu `Q` có nhãn mới chưa xuất hiện trong `G/S`:
 - Mặc định: nhãn mới của `Q` được gán mã **cục bộ trong run manifest** (`query_label_extensions`); `codec.json`, `data.graph`, `stream.update` giữ nguyên SHA-256.
-- Nếu muốn mở rộng codec chính thức: thêm cờ `--extend-codec` để tạo snapshot `codec_v2.json` nối đuôi, không ghi đè `codec.json`.
+- Nếu muốn mở rộng codec chính thức: thêm cờ `--extend-codec` để tạo snapshot `codec_v2.json` nối đuôi, không ghi đè `codec.json`. Khi kết hợp `--preserve-numeric-codes --extend-codec` trên nhãn chuỗi mới, `codec_v2.json` ghi nhận `numeric_preserved=false, numeric_prefix_preserved=true` để giữ nguyên mã số gốc ở các nhãn cũ mà không gây lỗi đọc khi nối thêm nhãn chuỗi.
 
 ---
 
@@ -135,7 +136,7 @@ python3 -B scripts/verify_converter_independent.py \
 
 ## 7. Ràng Buộc & Giới Hạn Tài Nguyên
 
-- Bộ lọc nhập mặc định giới hạn kích thước đầu vào (`--max-input-bytes`), số đỉnh (`--max-vertices`), số cạnh (`--max-edges`), số cập nhật (`--max-updates`), số đỉnh query (`--max-query-vertices` mặc định `256` trước bước tính `lambda(Q)`), và dung lượng trống ổ đĩa trước khi ghi.
+- Bộ lọc nhập mặc định giới hạn kích thước đầu vào (`--max-input-bytes`), số đỉnh (`--max-vertices`), số cạnh (`--max-edges`), số cập nhật (`--max-updates`), số đỉnh query (`--max-query-vertices` mặc định `256` trước bước tính `lambda(Q)`), kích thước metadata/codec/layout/manifest (`--max-metadata-bytes`), và dung lượng trống ổ đĩa trước khi ghi.
 - `--native-strict`: từ chối giá trị vượt giới hạn `int64` của APX (`json_mini.h`) và từ chối cấu hình không tương thích profile native.
-- Không tự ý ghi đè thư mục/file đầu ra đã tồn tại; ghi qua thư mục staging và công bố `metadata.json`/`manifest.json` sau cùng.
+- Không tự ý ghi đè thư mục/file đầu ra đã tồn tại; ghi qua thư mục staging riêng từng tiến trình với lock `O_CREAT | O_EXCL` và công bố `metadata.json`/`manifest.json` sau cùng.
 - Công cụ chỉ kiểm tra và chuyển đổi dữ liệu; **không** chạy thực thi binary M0/M2 C++ trừ khi chạy công cụ kiểm chứng riêng.

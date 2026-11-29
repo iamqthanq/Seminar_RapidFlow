@@ -49,18 +49,19 @@
    - Strings undergo NO Unicode NFC/NFKC normalization and NO whitespace trimming. All text files emitted by converter contain purely numeric integer codes, shifting UTF-8 string storage exclusively into JSON metadata/codec tables.
 
 10. **Immutable Dataset Codec Structure (`rf40-codec-v1`):**
-    - Stores `dataset_id`, `codec_version`, `numeric_preserved`, `data_vertex_mapping`, `vertex_label_mapping`, `edge_label_mapping`, and optional `parent_codec_sha256`.
-    - `data_vertex_mapping` uses `{"kind": "identity", "count": N}` for dense `0..N-1` datasets or `{"kind": "explicit_list", "external_ids": [...]}` for sparse datasets.
+    - Stores `dataset_id`, `codec_version`, `numeric_preserved`, optional `numeric_prefix_preserved`, `data_vertex_mapping`, `vertex_label_mapping`, `edge_label_mapping`, and optional `parent_codec_sha256`.
+    - `data_vertex_mapping` uses `{"kind": "identity", "count": N}` for dense `0..N-1` datasets, `{"kind": "explicit_list", "external_ids": [...]}` for sparse JSON remapped to dense text, or `{"kind": "raw_identity_sparse", "vertex_ids": [...]}` strictly for unremapped sparse native registrations (rejected in dense conversion modes).
 
 11. **Cross-Query Stability & Query-Local Extensions:**
     - `codec.json` and shared `data.graph` / `streams/<id>.update` remain **byte-identical** regardless of query order or addition of new `(Q, k)` workloads.
-    - Query-only unseen labels are mapped inside `manifest.json["query_label_extensions"]` starting above `max(base_codes)` so the native loader merges `codec.json` + `query_label_extensions` per run without touching dataset label arrays on shared `G/S`.
+    - Query-only unseen labels are mapped inside `manifest.json["query_label_extensions"]` starting above `max(base_codes)` so the native loader merges `codec.json` + `query_label_extensions` per run without touching dataset label arrays on shared `G/S`. Data and stream labels must strictly resolve inside base `codec.json`.
 
 12. **Explicit Append-Only Codec Extension (`--extend-codec`):**
     - If a new data/stream/global label set must be persisted, `codec_v<N+1>.json` appends new entries at the tail and records `parent_codec_sha256`, preserving all earlier codes verbatim.
+    - When extending a `numeric_preserved=true` codec with non-integer or non-identity entries, `numeric_preserved` flips to `false` and `numeric_prefix_preserved` is set to `true` so earlier numeric codes stay valid without reader rejection.
 
 13. **`rf40-dataset-manifest-v1` Ingestion & Schema Gate:**
-    - Native loader MUST validate BEFORE opening `.graph`/`.update` paths: `manifest_schema == "rf40-dataset-manifest-v1"`, `codec_schema == "rf40-codec-v1"`, `dataset_id` and `codec_version >= 1` match between manifest & codec, strict duplicate-key JSON rejection on both, and **mandatory** presence of `file_sha256.codec_json` + `data_graph` + `query_graph` + `stream_update`. Runtime manifests store lightweight `O(|Q|)` fields (`layout.initial_graph`/`updates` are externalized to `layouts/`).
+    - Native loader MUST validate BEFORE opening `.graph`/`.update` paths: `manifest_schema == "rf40-dataset-manifest-v1"`, `codec_schema == "rf40-codec-v1"`, `dataset_id` and `codec_version >= 1` match between manifest & codec, strict duplicate-key JSON rejection on both, and **mandatory** presence of `file_sha256.codec_json` + `data_graph` + `query_graph` + `stream_update`. Runtime manifests store lightweight `O(|Q|)` fields (`layout.initial_graph`/`updates` are externalized to content-addressed `layouts/<d12>_<s12>_<l16>_layout.json`).
 
 14. **`rf40-meta-v2` & Legacy `if2-step2.2-v1` Support:**
     - Tools decoding results back into external IDs/labels support `rf40-meta-v2`, legacy `if2-step2.2-v1`, and `rf40-dataset-manifest-v1`. Native C++ engines still do **not** ingest `.graph` directly in Issue #40 scope (`E2_IMPLEMENTATION_AUTHORIZED = false`).
@@ -90,8 +91,9 @@
 19. **Bounded Resource & Capacity Guardrails:**
     - All CLI modes (`json-to-graph`, `graph-to-json`, `register-dataset`) validate positive limits (`max_input_bytes`, `max_line_bytes` via chunked bounded reader, `max_vertices`, `max_edges` including dynamic peak, `max_updates`, `max_query_vertices` prior to Stoer-Wagner, `max_metadata_bytes` prior to reading metadata/codec JSONs). Note: Python admission checks do not replace OS `RLIMIT_AS` caps during single stdlib `json.loads()` AST builds.
 
-20. **Numeric-Preserving By-Reference Registration (`register-dataset`):**
-    - Clean native `.graph`/`.update` files skip JSON conversion via `register-dataset`. Because files are referenced unchanged, `--no-preserve-numeric-codes` is rejected (cannot emit an inconsistent remapped codec for unrewritten text).
+20. **Numeric-Preserving By-Reference Registration & Semantic Validation (`register-dataset`):**
+    - Clean native `.graph`/`.update` files skip JSON conversion via `register-dataset`. Because files are referenced unchanged, `--no-preserve-numeric-codes` is rejected and concurrent registrations synchronize via `.rf40-register.lock` (`O_CREAT | O_EXCL`).
+    - Readers MUST validate on `registered_native_dataset`: `numeric_preserved=true`, `preserve_numeric_codes=true`, exact vertex universe & label coverage (`code == val`), exact `counts` (`data_vertices`, `data_initial_edges`, `stream_updates`, `peak_data_edges`, `query_vertices`, `lambda_q`), `file_bytes`, and `native_profile`.
 
 21. **Strict vs Archival Mode Boundary (`--native-strict`):**
     - Archival JSON (`int > int64`, sparse/negative external IDs, string labels, invalid `max_work` extras) is preserved cleanly in lossless/dataset modes while reporting exact flags (`execution_config_valid`, `external_integers_fit_int64`).
@@ -103,8 +105,8 @@
 23. **Memory & CSR Sizing Implications:**
     - Native CSR pre-allocation / peak sizing should read `counts.peak_data_edges` / `validation.peak_data_edges` from `manifest.json`/`metadata.json` so dynamic edge insertions never trigger naive reallocation surprises.
 
-24. **Strict Decoupling Reminder:**
-    - Do not assume `Ndata.graph` or NetFlow raw streams exist locally in repo; converter + handoff remain storage-agnostic (`NETFLOW_VALIDATION = NOT_RUN_LOCAL_DATA_ABSENT` when raw files are absent).
+24. **Strict Decoupling & Raw NetFlow Validation Provenance:**
+    - Converter + handoff remain storage-agnostic (never assume hard-coded local paths). Bounded `register-dataset` has been validated read-only against actual NetFlow `Ndata.graph` (`3,114,895` V, `2,849,732` E) + `Ninsertion.graph` / `Ndeletion10.graph`, producing an `847 B` `identity` `codec.json` and `1.5 KB` `manifest.json` without duplicating raw files into Git.
 
 ---
 

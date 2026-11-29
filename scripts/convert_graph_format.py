@@ -876,6 +876,11 @@ def _encode_workload_v2_mappings(
     if codec_path is not None:
         codec = DatasetCodec.from_json_file(codec_path, max_bytes=limits.max_metadata_bytes)
         g_id_map = codec.data_vertex_mapping
+        if g_id_map.raw_identity_sparse:
+            fail(
+                f"Codec {codec_path} uses raw_identity_sparse mapping (registered native sparse graph); "
+                "lossless dense encoding cannot reuse raw_identity_sparse without re-encoding"
+            )
         for v in workload.data.vertices:
             _ = g_id_map.to_dense(v.id)
         if g_id_map.count != len(workload.data.vertices):
@@ -1405,9 +1410,17 @@ def _restore_verified_bundle(
         assert codec_obj is not None
         g_ids = decode_id_map(codec_obj.data_vertex_mapping.to_compact_json(), "codec.data_vertex_mapping")
         q_ids = decode_id_map(meta["query_vertex_mapping"], "manifest.query_vertex_mapping")
+        if set(g_ids) != {v.id for v in data.vertices}:
+            fail("Dataset codec data_vertex_mapping dense universe disagrees with data.graph vertices")
+        if set(q_ids) != {v.id for v in query.vertices}:
+            fail("Dataset manifest query_vertex_mapping dense universe disagrees with query.graph vertices")
         ids = {"G": g_ids, "Q": q_ids}
         v_map = {code: tk[1] for tk, code in codec_obj.vertex_labels.items()}
         e_map = {code: tk[1] for tk, code in codec_obj.edge_labels.items()}
+        if not {v.label for v in data.vertices}.issubset(v_map):
+            fail("Dataset codec vertex_labels missing codes required by data.graph")
+        if not ({e.label for e in data.edges} | {u.label for u in updates}).issubset(e_map):
+            fail("Dataset codec edge_labels missing codes required by data.graph or stream.update")
         q_ext = meta.get("query_label_extensions") or {}
         for scope, base_map in (("vertex", v_map), ("edge", e_map)):
             ext_tbl = q_ext.get(scope)
@@ -1428,8 +1441,14 @@ def _restore_verified_bundle(
     elif mver == "rf40-meta-v2":
         id_tables = _exact_keys(meta["id_mapping"], ("G", "Q"), "metadata.id_mapping")
         ids = {name: decode_id_map(id_tables[name], "id_mapping." + name) for name in ("G", "Q")}
+        if set(ids["G"]) != {v.id for v in data.vertices} or set(ids["Q"]) != {v.id for v in query.vertices}:
+            fail("metadata.id_mapping dense universe disagrees with graph vertices")
         label_tables = _exact_keys(meta["label_mapping"], ("vertex", "edge"), "metadata.label_mapping")
         labels = {name: decode_label_table(label_tables[name], "label_mapping." + name) for name in ("vertex", "edge")}
+        if not {v.label for v in data.vertices}.issubset(labels["vertex"]):
+            fail("Base vertex label mapping missing codes required by data.graph")
+        if not ({e.label for e in data.edges} | {u.label for u in updates}).issubset(labels["edge"]):
+            fail("Base edge label mapping missing codes required by data.graph or stream.update")
         q_ext = meta.get("query_label_extensions") or {}
         for scope, base_map in (("vertex", labels["vertex"]), ("edge", labels["edge"])):
             ext_tbl = q_ext.get(scope)
@@ -1623,6 +1642,95 @@ def _has_incomplete_managed_bundle_markers(directory: Path) -> str | None:
     return None
 
 
+def _verify_registered_dataset_semantics(
+    manifest: dict,
+    codec_obj: DatasetCodec,
+    data: Graph,
+    query: Graph,
+    updates: list[Update],
+    d_path: Path,
+    q_path: Path,
+    s_path: Path,
+    val: dict,
+    compat_rapidflow_text: dict,
+) -> None:
+    """Enforce semantic codec coverage, identity preservation, counts, and size invariants for registered datasets (R1-F04)."""
+    if codec_obj.numeric_preserved is not True or manifest.get("preserve_numeric_codes") is not True:
+        fail("Registered native dataset requires numeric_preserved=true in codec and preserve_numeric_codes=true in manifest")
+
+    d_map = codec_obj.data_vertex_mapping
+    if d_map.count != len(data.vertices) or any(not d_map.contains_external(v.id) for v in data.vertices):
+        fail("Registered dataset codec data_vertex_mapping universe disagrees with data.graph vertices")
+
+    base_v = {code: tk[1] for tk, code in codec_obj.vertex_labels.items()}
+    base_e = {code: tk[1] for tk, code in codec_obj.edge_labels.items()}
+
+    for v in data.vertices:
+        if v.label not in base_v or type(base_v[v.label]) is not int or base_v[v.label] != v.label:
+            fail(f"Registered dataset codec vertex_labels missing or non-identity for data vertex label {v.label}")
+    for e in data.edges:
+        if e.label not in base_e or type(base_e[e.label]) is not int or base_e[e.label] != e.label:
+            fail(f"Registered dataset codec edge_labels missing or non-identity for data edge label {e.label}")
+    for u in updates:
+        if u.label not in base_e or type(base_e[u.label]) is not int or base_e[u.label] != u.label:
+            fail(f"Registered dataset codec edge_labels missing or non-identity for stream update label {u.label}")
+
+    if manifest.get("query_vertex_mapping") is not None:
+        q_ids = decode_id_map(manifest["query_vertex_mapping"], "manifest.query_vertex_mapping")
+        if set(q_ids) != {v.id for v in query.vertices}:
+            fail("Registered dataset manifest query_vertex_mapping disagrees with query.graph vertices")
+
+    full_v = dict(base_v)
+    full_e = dict(base_e)
+    q_ext = manifest.get("query_label_extensions") or {}
+    if not isinstance(q_ext, dict):
+        fail("manifest.query_label_extensions must be a JSON object")
+    for scope, target_map in (("vertex", full_v), ("edge", full_e)):
+        ext_tbl = q_ext.get(scope)
+        if ext_tbl is not None:
+            ext_dec = decode_label_table(ext_tbl, f"query_label_extensions.{scope}")
+            for code, lbl_val in ext_dec.items():
+                if type(lbl_val) is not int or lbl_val != code:
+                    fail(f"Registered dataset query_label_extensions.{scope} must preserve numeric identity ({code} != {lbl_val!r})")
+                if code in target_map or typed_key(lbl_val) in {typed_key(x) for x in target_map.values()}:
+                    fail(f"query_label_extensions.{scope} collides with registered codec")
+                target_map[code] = lbl_val
+
+    for v in query.vertices:
+        if v.label not in full_v:
+            fail(f"Query vertex label {v.label} missing from registered codec + query_label_extensions")
+    for e in query.edges:
+        if e.label not in full_e:
+            fail(f"Query edge label {e.label} missing from registered codec + query_label_extensions")
+
+    counts = obj(manifest.get("counts"), "manifest.counts")
+    expected_counts = {
+        "data_vertices": len(data.vertices),
+        "data_initial_edges": len(data.edges),
+        "stream_updates": val["updates"],
+        "peak_data_edges": val["peak_data_edges"],
+        "query_vertices": len(query.vertices),
+        "lambda_q": val["lambda_q"],
+    }
+    for cname, cactual in expected_counts.items():
+        if type(counts.get(cname)) is not int or counts.get(cname) != cactual:
+            fail(f"Registered dataset manifest counts.{cname}={counts.get(cname)!r} disagrees with actual {cactual}")
+
+    fbytes = obj(manifest.get("file_bytes"), "manifest.file_bytes")
+    for fn_key, p_obj in (("data_graph", d_path), ("query_graph", q_path), ("stream_update", s_path)):
+        actual_sz = p_obj.stat().st_size
+        if type(fbytes.get(fn_key)) is not int or fbytes.get(fn_key) != actual_sz:
+            fail(f"Registered dataset manifest file_bytes.{fn_key}={fbytes.get(fn_key)!r} disagrees with actual {actual_sz}")
+
+    decl_np = obj(manifest.get("native_profile"), "manifest.native_profile")
+    compat_flag = decl_np.get("native_profile_compatible")
+    if type(compat_flag) is not bool or compat_flag != bool(compat_rapidflow_text["native_profile_compatible"]):
+        fail("Registered dataset manifest native_profile.native_profile_compatible disagrees with text files")
+    viols = arr(decl_np.get("violations"), "manifest.native_profile.violations")
+    if compat_flag != (not viols):
+        fail("Registered dataset manifest native_profile.violations inconsistent with native_profile_compatible")
+
+
 def read_rapidflow(
     input_dir: str | Path,
     k: int | None = None,
@@ -1732,13 +1840,18 @@ def read_rapidflow(
                 limits=limits,
             )
 
-        # Registered native dataset converts cleanly to APX JSON verifying recorded/supplied k & raw identity IDs
+        # Registered native dataset converts cleanly to APX JSON verifying recorded/supplied k,
+        # raw identity IDs, codec coverage, counts, file sizes, and native profile consistency
         mk = manifest.get("k")
         use_k = integer(mk, "manifest.k") if mk is not None else integer(k, "--k")
         if k is not None and mk is not None and integer(k, "--k") != mk:
             fail("--k disagrees with manifest.k")
         wl = Workload("apx", manifest["dataset_id"], use_k, query, data, updates, {"case_id": manifest["dataset_id"]})
         val = validate_workload(wl, limits)
+        compat = compute_compatibility(wl, validation=val, preserve_numeric_codes=True)
+        _verify_registered_dataset_semantics(
+            manifest, codec_obj, data, query, updates, d_path, q_path, s_path, val, compat["rapidflow_text"]
+        )
         raw = _serialize_source(wl)
         return raw, {
             "mode": "dataset_text_to_apx",
@@ -1748,6 +1861,7 @@ def read_rapidflow(
             "source_hash_verification_status": "REGISTERED_NATIVE_TEXT_ONLY",
             "restored_object_logical_sha256": sha256_hex(canonical_bytes(raw)),
             "validation": val,
+            "native_profile": compat["rapidflow_text"],
             "structural_graph_valid": True,
             "input_sha256": file_hashes,
             "native_runtime_tested": False,

@@ -41,7 +41,7 @@ dstar03_witness_01_diamond_k1_2f6ba95e66/
   streams/
     <stream_id>.update        # Shared immutable dynamic update stream S
   layouts/
-    <d12>_<s12>_layout.json   # Shared archival initial_graph/updates layout (RF40-F08)
+    <d12>_<s12>_<l16>_layout.json   # Shared archival layout indexed by (data, stream, layout) SHA-256 prefixes (RF40-F08 / R1-F07)
   queries/
     <query_id>/
       query.graph             # Independent canonical query file for Q
@@ -83,9 +83,10 @@ For native `.graph`/`.update` datasets (e.g. `data/pilots/`, future NetFlow data
 
 1. **Immutable Snapshot Principle:** Once `codec.json` is written (guarded by `O_CREAT | O_EXCL` `.lock` file + atomic `tempfile` + `fsync` + `rename`), it is **never overwritten or renumbered** by new queries or differing registration order.
 2. **Order-Independent Query Additions:** Registering queries `[Diamond, K4, K3,3]` vs `[K3,3, K4, Diamond]` against the same `(G, S)` produces bitwise-identical `codec.json`, `data.graph`, `streams/<id>.update`, and per-query `queries/<qid>/query.graph`.
-3. **Query-Local Ephemeral Extensions (Default):** When a query `Q` introduces vertex or edge labels absent from `codec.json`, `resolve_query_labels()` assigns deterministic sequential codes starting at `max(base_codes) + 1` and records ONLY the delta in that run's `manifest.json` under `query_label_extensions`. `data.graph`, `stream.update`, and `codec.json` remain untouched.
-4. **Explicit Append-Only Codec Version Bump (`--extend-codec`):** Creates `codec_v<N+1>.json` containing `codec_version: N+1`, `parent_codec_sha256`, every existing code verbatim, and new labels appended deterministically at the tail. Old snapshots (`codec.json`) remain untouched on disk.
-5. **Unextended Data/Stream Label Guard:** Any unseen label appearing in `G` or `S` against a frozen `codec.json` is **rejected** unless `--extend-codec` is explicitly passed.
+3. **Query-Local Ephemeral Extensions (Default):** When a query `Q` introduces vertex or edge labels absent from `codec.json`, `resolve_query_labels()` assigns deterministic sequential codes starting at `max(base_codes) + 1` and records ONLY the delta in that run's `manifest.json` under `query_label_extensions`. Data/stream labels must ALWAYS resolve against the base `codec.json` (`--extend-codec` if new data/stream labels appear; reader & verifier reject smuggling data/stream labels into `query_label_extensions`).
+4. **Explicit Append-Only Codec Version Bump & `numeric_prefix_preserved` (`--extend-codec`):** Creates `codec_v<N+1>.json` containing `codec_version: N+1`, `parent_codec_sha256`, every existing code verbatim, and new labels appended deterministically at the tail. When extending a `numeric_preserved=true` codec with non-integer labels or non-identity integer codes, `numeric_preserved` flips cleanly to `false` while `numeric_prefix_preserved` becomes `true`, preserving every earlier code intact without breaking strict identity invariants.
+5. **Dataset Identity & Vertex Universe Invariants:** A single `dataset_dir` binds strictly to its frozen `dataset_id` (mismatching `--dataset-id` is rejected on write). Codec lookup validates exact vertex universe membership (`contains_external`) and rejects `raw_identity_sparse` codecs when encoding dense lossless/dataset text graphs.
+6. **Registered Native Dataset Semantic Contract:** `read_rapidflow` verifies on `registered_native_dataset` manifests that `numeric_preserved=true` and `preserve_numeric_codes=true`, `codec.data_vertex_mapping` matches `data.graph` vertices, all data/stream/query label codes exist and satisfy `code == val`, `counts` (`data_vertices`, `data_initial_edges`, `stream_updates`, `peak_data_edges`, `query_vertices`, `lambda_q`) and `file_bytes` match disk files, and `native_profile` agrees with text validation.
 
 ---
 

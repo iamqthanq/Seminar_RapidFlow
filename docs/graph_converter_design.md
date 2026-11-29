@@ -30,7 +30,7 @@ The refactored converter is cleanly separated into four focused modules:
 1. **`scripts/converter_codec.py`**
    - Disjoint 4-namespace management (`data_vertex`, `query_vertex`, `vertex_label`, `edge_label`).
    - `IdMap` with dense `identity` fast path vs compact `explicit_list`.
-   - `DatasetCodec` (`rf40-codec-v1`): immutable snapshot serializer with deterministic query-local ephemeral extension (`resolve_query_labels`) and explicit append-only version bumps (`extend_append_only`), protected by `O_CREAT | O_EXCL` lock files.
+   - `DatasetCodec` (`rf40-codec-v1`): immutable snapshot serializer with deterministic query-local ephemeral extension (`resolve_query_labels`), explicit append-only version bumps (`extend_append_only`) tracking `numeric_preserved` vs `numeric_prefix_preserved`, full external vertex membership validation (`IdMap.contains_external`), and `max_bytes` / `O_CREAT | O_EXCL` lock guards.
    - Strict decoders for both `rf40-meta-v2` and legacy `if2-step2.2-v1`.
 2. **`scripts/converter_io.py`**
    - Pre-admission checks (`ResourceLimits`: `max_input_bytes`, `max_line_bytes`, `max_vertices`, `max_edges`, `max_updates`, `max_query_vertices`, `max_metadata_bytes`, disk headroom).
@@ -39,10 +39,10 @@ The refactored converter is cleanly separated into four focused modules:
    - `publish_staged_bundle`: atomic directory publication placing graph/stream files first and the completion marker (`metadata.json` / `manifest.json`) strictly LAST.
 3. **`scripts/converter_dataset.py`**
    - Ultra-compact `rf40-meta-v2` layout codecs (identity orders, bitset hex reversal masks, RLE/packed update tokens, sparse extra fields).
-   - `--mode dataset` multi-`(Q, k)` manager with verified in-memory SHA-256 reuse checks (`0 B` temp disk rewrites for unchanged `data.graph`/`streams/*.update`) and externalized `layouts/` keeping per-run `manifest.json` lightweight `O(|Q|)`.
-   - `register-dataset` strict by-reference registration (`DatasetCodec.build_raw_identity`, `raw_identity_sparse` support, full `G/Q/S` sentinel/negative checks, dynamic `peak_edges` enforcement, atomic staged publication).
+   - `--mode dataset` multi-`(Q, k)` manager with verified in-memory SHA-256 reuse checks (`0 B` temp disk rewrites for unchanged `data.graph`/`streams/*.update`), lock-free read-only verification when immutable targets already exist, exclusive `.lock` + invocation-unique staging on creation, and content-addressed `layouts/<d12>_<s12>_<l16>_layout.json` enforcing `--max-metadata-bytes`.
+   - `register-dataset` strict by-reference registration (`DatasetCodec.build_raw_identity`, `raw_identity_sparse` support, full `G/Q/S` sentinel/negative checks, dynamic `peak_edges` enforcement, atomic `.rf40-register.lock` staged publication).
 4. **`scripts/convert_graph_format.py`**
    - `slots=True` memory-light `Vertex`/`Edge`/`Update`/`Graph`/`Workload` models (`extra=None` when absent).
-   - Unified strict schema boundary (`_validate_manifest_and_codec_strict`), execution config validation (`_validate_native_execution_config` aligned with `harness_runner.cpp`), bounded line reading & resource caps on all 3 CLI subcommands, and incomplete managed bundle guards (`.rf40-managed`).
+   - Unified strict schema boundary (`_validate_manifest_and_codec_strict`), registered dataset semantic verification (`_verify_registered_dataset_semantics`), execution config validation (`_validate_native_execution_config` aligned with `harness_runner.cpp`), bounded line reading & resource caps on all 3 CLI subcommands, and incomplete managed bundle guards (`.rf40-managed`).
 5. **`scripts/verify_converter_independent.py`**
-   - Zero-import-coupling independent semantic verifier validating `manifest_schema`/`codec_schema`, mandatory `codec_json`/`dataset_layout` SHA-256 digests, execution config parity, dynamic `G_0 .. G_t`, canonical `Q` order (`ApxQueryPlan::build`), and `DStarDynamicOracle` (M0) parity.
+   - Zero-import-coupling independent semantic verifier validating `manifest_schema`/`codec_schema`, mandatory `codec_json`/`dataset_layout` SHA-256 digests, bidirectional `case_id` and execution config parity (`max_work`, `continue_on_error`, `allow_recovery`), base-codec coverage of data/stream labels, dynamic `G_0 .. G_t`, canonical `Q` order (`ApxQueryPlan::build`), and `DStarDynamicOracle` (M0) parity.
