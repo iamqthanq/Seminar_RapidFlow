@@ -42,6 +42,15 @@ class ResourceLimits:
     max_metadata_bytes: int = DEFAULT_MAX_METADATA_BYTES
     min_free_disk_bytes: int = 32 * 1024 * 1024  # Conservative disk floor before staging
 
+    def __post_init__(self) -> None:
+        for fname in (
+            "max_input_bytes", "max_line_bytes", "max_vertices", "max_edges",
+            "max_updates", "max_query_vertices", "max_metadata_bytes", "min_free_disk_bytes",
+        ):
+            val = getattr(self, fname)
+            if type(val) is not int or val <= 0:
+                fail(f"Resource limit {fname} must be a positive integer, got {val!r}")
+
 
 def _unique_object(pairs: list[tuple[str, Any]]) -> dict:
     result: dict = {}
@@ -90,6 +99,48 @@ def check_disk_headroom(output_dir: Path, required_bytes: int, limits: ResourceL
         fail(f"Insufficient disk space at {target}: free={usage.free} bytes < required={floor} bytes")
 
 
+def iter_bounded_lines(fb, max_line_bytes: int, max_total_bytes: int, chunk_size: int = 65536):
+    """
+    Bounded binary line reader (RF40-F06): reads fixed-size chunks instead of unbounded
+    readline() so an adversarial file without newlines cannot exhaust RAM before limit check.
+    Yields (lineno, raw_line_bytes).
+    """
+    buf = bytearray()
+    total_bytes = 0
+    lineno = 0
+    while True:
+        chunk = fb.read(chunk_size)
+        if not chunk:
+            if buf:
+                lineno += 1
+                yield lineno, bytes(buf)
+                buf.clear()
+            break
+        total_bytes += len(chunk)
+        if total_bytes > max_total_bytes:
+            fail(f"Input stream exceeded max_input_bytes={max_total_bytes}")
+        start = 0
+        while True:
+            nl = chunk.find(b"\n", start)
+            if nl == -1:
+                rem = chunk[start:]
+                if len(buf) + len(rem) > max_line_bytes:
+                    fail(f"Input line exceeded max_line_bytes={max_line_bytes} before newline")
+                buf.extend(rem)
+                break
+            piece = chunk[start:nl + 1]
+            if len(buf) + len(piece) > max_line_bytes:
+                fail(f"Input line {lineno + 1} length exceeds max_line_bytes={max_line_bytes}")
+            lineno += 1
+            if buf:
+                buf.extend(piece)
+                yield lineno, bytes(buf)
+                buf.clear()
+            else:
+                yield lineno, piece
+            start = nl + 1
+
+
 def stream_select_jsonl(
     path: Path,
     case_id: str | None,
@@ -111,14 +162,9 @@ def stream_select_jsonl(
     matched_count = 0
 
     with path.open("rb") as fb:
-        for phys_lineno, raw_line in enumerate(fb, 1):
+        for phys_lineno, raw_line in iter_bounded_lines(fb, limits.max_line_bytes, limits.max_input_bytes):
             hasher.update(raw_line)
-            line_len = len(raw_line)
-            total_bytes += line_len
-            if total_bytes > limits.max_input_bytes:
-                fail(f"Input stream exceeded max_input_bytes={limits.max_input_bytes}")
-            if line_len > limits.max_line_bytes:
-                fail(f"JSONL line {phys_lineno} length {line_len} exceeds max_line_bytes={limits.max_line_bytes}")
+            total_bytes += len(raw_line)
             if phys_lineno == 1 and raw_line.startswith(b"\xef\xbb\xbf"):
                 raw_line = raw_line[3:]
             if not raw_line.strip():

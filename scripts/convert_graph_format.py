@@ -72,6 +72,7 @@ from converter_dataset import (  # noqa: E402
 from converter_io import (  # noqa: E402
     ResourceLimits,
     check_disk_headroom,
+    iter_bounded_lines,
     load_json_strict,
     pre_admit_input_file,
     publish_staged_bundle,
@@ -597,6 +598,32 @@ def _detect_unicode_escape_in_text(raw_text: str, string_labels: set[str]) -> bo
     return False
 
 
+def _validate_native_execution_config(workload: Workload) -> list[str]:
+    """
+    Validate native APX execution config matching tests/native/rapidflow_apx_engines/src/harness_runner.cpp
+    (lines 638-694) and json_mini.h parse_number (int64_t).
+    """
+    viols: list[str] = []
+    if not (0 <= workload.k <= UINT32_MAX):
+        viols.append("K_OUTSIDE_UINT32_RANGE")
+    if workload.schema == "apx" and type(workload.case_id) is not str:
+        viols.append("CASE_ID_NOT_STRING")
+    ex = workload.extra or {}
+    if "max_work" in ex:
+        mw = ex["max_work"]
+        if type(mw) is not int:
+            viols.append("MAX_WORK_NOT_INTEGER")
+        elif mw <= 0:
+            viols.append("MAX_WORK_NON_POSITIVE")
+        elif mw > INT64_MAX:
+            viols.append("MAX_WORK_EXCEEDS_INT64")
+    if "continue_on_error" in ex and type(ex["continue_on_error"]) is not bool:
+        viols.append("CONTINUE_ON_ERROR_NOT_BOOL")
+    if "allow_recovery" in ex and type(ex["allow_recovery"]) is not bool:
+        viols.append("ALLOW_RECOVERY_NOT_BOOL")
+    return viols
+
+
 def compute_compatibility(
     workload: Workload,
     *,
@@ -637,11 +664,16 @@ def compute_compatibility(
                 int64_ok = False
                 break
 
+    exec_viols = _validate_native_execution_config(workload)
+    exec_valid = len(exec_viols) == 0
+
     if precheck_only:
         return {
             "apx_native": {
                 "source_workload_schema_supported": workload.schema == "apx",
                 "external_integers_fit_int64": int64_ok,
+                "execution_config_valid": exec_valid,
+                "execution_config_violations": exec_viols,
             }
         }
 
@@ -701,10 +733,12 @@ def compute_compatibility(
         "apx_native": {
             "source_workload_schema_supported": workload.schema == "apx",
             "external_integers_fit_int64": int64_ok,
+            "execution_config_valid": exec_valid,
+            "execution_config_violations": exec_viols,
             "matching_label_unicode_escape_detected": escaped,
             "unicode_scan_scope": "selected workload / source line",
             "direct_selected_workload_label_and_numeric_compatible": (
-                workload.schema == "apx" and int64_ok and not escaped
+                workload.schema == "apx" and int64_ok and not escaped and exec_valid
             ),
             "p4a_ensure_ascii_label_roundtrip_safe": not any(
                 _has_unicode_escape(json.dumps(s, ensure_ascii=True)) for s in string_labels
@@ -836,10 +870,11 @@ def _encode_workload_v2_mappings(
     *,
     codec_path: Path | None = None,
     preserve_numeric_codes: bool = False,
+    limits: ResourceLimits = ResourceLimits(),
 ) -> tuple[IdMap, IdMap, dict[tuple[str, Label], int], dict[tuple[str, Label], int], dict[str, dict], DatasetCodec | None]:
     q_id_map = IdMap.from_external_ids(v.id for v in workload.query.vertices)
     if codec_path is not None:
-        codec = DatasetCodec.from_json_file(codec_path)
+        codec = DatasetCodec.from_json_file(codec_path, max_bytes=limits.max_metadata_bytes)
         g_id_map = codec.data_vertex_mapping
         for v in workload.data.vertices:
             _ = g_id_map.to_dense(v.id)
@@ -922,7 +957,7 @@ def write_rapidflow(
     check_disk_headroom(output_dir, limits.min_free_disk_bytes, limits)
 
     g_id_map, q_id_map, base_v, base_e, ext_bundle, used_codec = _encode_workload_v2_mappings(
-        workload, codec_path=codec_path, preserve_numeric_codes=preserve_numeric_codes
+        workload, codec_path=codec_path, preserve_numeric_codes=preserve_numeric_codes, limits=limits
     )
     full_v = ext_bundle["full_v"]
     full_e = ext_bundle["full_e"]
@@ -939,6 +974,8 @@ def write_rapidflow(
     if native_strict:
         if not compat["apx_native"]["external_integers_fit_int64"]:
             fail("Native strict mode rejected workload: external integers exceed signed int64 bounds")
+        if not compat["apx_native"]["execution_config_valid"]:
+            fail(f"Native strict mode rejected execution config: {compat['apx_native']['execution_config_violations']}")
         if preserve_numeric_codes and not compat["rapidflow_text"]["native_profile_compatible"]:
             fail(f"Native strict mode rejected preserved codes: {compat['rapidflow_text']['violations']}")
 
@@ -1032,8 +1069,9 @@ def write_rapidflow(
         meta_bytes = meta_str.encode("utf-8")
         if len(meta_bytes) > limits.max_metadata_bytes:
             fail(f"Metadata byte size {len(meta_bytes)} exceeds max_metadata_bytes={limits.max_metadata_bytes}")
+        write_bytes_hashed(staging / ".rf40-managed", b'{"schema":"rf40-managed-v1","kind":"lossless_bundle"}\n')
         hashes["metadata.json"] = write_bytes_hashed(staging / "metadata.json", meta_bytes)[0]
-        return ["data.graph", "query.graph", "stream.update"], "metadata.json"
+        return ["data.graph", "query.graph", "stream.update", ".rf40-managed"], "metadata.json"
 
     publish_staged_bundle(output_dir, destination, stage_writer)
 
@@ -1063,14 +1101,22 @@ def _text_number(token: str, context: str) -> int:
     return number
 
 
-def _stream_parse_graph_bytes_and_hash(path: Path, name: str) -> tuple[Graph, str]:
+def _stream_parse_graph_bytes_and_hash(
+    path: Path,
+    name: str,
+    *,
+    limits: ResourceLimits = ResourceLimits(),
+    max_vertices: int | None = None,
+) -> tuple[Graph, str]:
     if not os.path.isfile(path):
         fail(f"Cannot read required file {name}: {path}")
+    pre_admit_input_file(path, limits)
+    v_cap = max_vertices if max_vertices is not None else limits.max_vertices
     hasher = hashlib.sha256()
     vertices: list[Vertex] = []
     edges: list[Edge] = []
     with path.open("rb") as fb:
-        for lineno, raw_line in enumerate(fb, 1):
+        for lineno, raw_line in iter_bounded_lines(fb, limits.max_line_bytes, limits.max_input_bytes):
             hasher.update(raw_line)
             if lineno == 1 and raw_line.startswith(b"\xef\xbb\xbf"):
                 raw_line = raw_line[3:]
@@ -1084,8 +1130,12 @@ def _stream_parse_graph_bytes_and_hash(path: Path, name: str) -> tuple[Graph, st
             tokens = stripped.split()
             context = f"{name}:{lineno}"
             if tokens[0] == "v" and len(tokens) == 3:
+                if len(vertices) + 1 > v_cap:
+                    fail(f"{name}: vertex count exceeds limit {v_cap}")
                 vertices.append(Vertex(_text_number(tokens[1], context), _text_number(tokens[2], context)))
             elif tokens[0] == "e" and len(tokens) == 4:
+                if len(edges) + 1 > limits.max_edges:
+                    fail(f"{name}: edge count exceeds limit {limits.max_edges}")
                 edges.append(Edge(
                     _text_number(tokens[1], context),
                     _text_number(tokens[2], context),
@@ -1096,13 +1146,18 @@ def _stream_parse_graph_bytes_and_hash(path: Path, name: str) -> tuple[Graph, st
     return Graph(vertices, edges), hasher.hexdigest()
 
 
-def _stream_parse_updates_bytes_and_hash(path: Path) -> tuple[list[Update], str]:
+def _stream_parse_updates_bytes_and_hash(
+    path: Path,
+    *,
+    limits: ResourceLimits = ResourceLimits(),
+) -> tuple[list[Update], str]:
     if not os.path.isfile(path):
         fail(f"Cannot read required file stream.update: {path}")
+    pre_admit_input_file(path, limits)
     hasher = hashlib.sha256()
     updates: list[Update] = []
     with path.open("rb") as fb:
-        for lineno, raw_line in enumerate(fb, 1):
+        for lineno, raw_line in iter_bounded_lines(fb, limits.max_line_bytes, limits.max_input_bytes):
             hasher.update(raw_line)
             if lineno == 1 and raw_line.startswith(b"\xef\xbb\xbf"):
                 raw_line = raw_line[3:]
@@ -1116,6 +1171,8 @@ def _stream_parse_updates_bytes_and_hash(path: Path) -> tuple[list[Update], str]
             tokens = stripped.split()
             if len(tokens) != 4 or tokens[0] not in ("e", "-e"):
                 fail(f"stream.update:{lineno}: expected 'e U V LABEL' or '-e U V LABEL'")
+            if len(updates) + 1 > limits.max_updates:
+                fail(f"stream.update: update count exceeds limit {limits.max_updates}")
             ctx = f"stream.update:{lineno}"
             u = _text_number(tokens[1], ctx)
             v = _text_number(tokens[2], ctx)
@@ -1325,7 +1382,9 @@ def _restore_verified_bundle(
     allow_unverified_source: bool,
     *,
     is_dataset_manifest: bool = False,
-    codec_doc: dict | None = None,
+    codec_obj: DatasetCodec | None = None,
+    dataset_layout_doc: dict | None = None,
+    limits: ResourceLimits = ResourceLimits(),
 ) -> tuple[dict, dict]:
     schema = meta["source_schema"]
     if type(schema) is not str or schema not in READERS:
@@ -1335,7 +1394,7 @@ def _restore_verified_bundle(
         fail("--k disagrees with metadata.k; metadata is never overridden")
 
     encoded = Workload("apx", "encoded", k, query, data, updates, None)
-    encoded_validation = validate_workload(encoded)
+    encoded_validation = validate_workload(encoded, limits)
     declared_validation = _exact_keys(meta["validation"], ("lambda_q", "updates", "peak_data_edges"), "metadata.validation")
     for name, actual in encoded_validation.items():
         if integer(declared_validation[name], "metadata.validation." + name) != actual:
@@ -1343,16 +1402,16 @@ def _restore_verified_bundle(
 
     mver = meta.get("metadata_version")
     if is_dataset_manifest:
-        assert codec_doc is not None
-        g_ids = decode_id_map(codec_doc["data_vertex_mapping"], "codec.data_vertex_mapping")
+        assert codec_obj is not None
+        g_ids = decode_id_map(codec_obj.data_vertex_mapping.to_compact_json(), "codec.data_vertex_mapping")
         q_ids = decode_id_map(meta["query_vertex_mapping"], "manifest.query_vertex_mapping")
         ids = {"G": g_ids, "Q": q_ids}
-        v_map = decode_label_table(codec_doc["vertex_label_mapping"], "codec.vertex_label_mapping")
-        e_map = decode_label_table(codec_doc["edge_label_mapping"], "codec.edge_label_mapping")
+        v_map = {code: tk[1] for tk, code in codec_obj.vertex_labels.items()}
+        e_map = {code: tk[1] for tk, code in codec_obj.edge_labels.items()}
         q_ext = meta.get("query_label_extensions") or {}
         for scope, base_map in (("vertex", v_map), ("edge", e_map)):
             ext_tbl = q_ext.get(scope)
-            if ext_tbl:
+            if ext_tbl is not None:
                 ext_dec = decode_label_table(ext_tbl, f"query_label_extensions.{scope}")
                 for code, val in ext_dec.items():
                     if code in base_map or typed_key(val) in {typed_key(x) for x in base_map.values()}:
@@ -1374,11 +1433,11 @@ def _restore_verified_bundle(
         q_ext = meta.get("query_label_extensions") or {}
         for scope, base_map in (("vertex", labels["vertex"]), ("edge", labels["edge"])):
             ext_tbl = q_ext.get(scope)
-            if ext_tbl:
+            if ext_tbl is not None:
                 ext_dec = decode_label_table(ext_tbl, f"query_label_extensions.{scope}")
                 for code, val in ext_dec.items():
-                    if code in base_map:
-                        fail(f"query_label_extensions.{scope} code collision")
+                    if code in base_map or typed_key(val) in {typed_key(x) for x in base_map.values()}:
+                        fail(f"query_label_extensions.{scope} code/value collision")
                     base_map[code] = val
         is_v1 = False
     else:
@@ -1395,7 +1454,16 @@ def _restore_verified_bundle(
         if not observed_vertex.issubset(labels["vertex"]) or not observed_edge.issubset(labels["edge"]):
             fail("Label mappings do not cover all text label codes present in graph/stream files")
 
-    layouts = _exact_keys(meta["layout"], ("initial_graph", "query", "updates"), "metadata.layout")
+    if dataset_layout_doc is not None:
+        raw_layout = obj(meta.get("layout", {}), "manifest.layout")
+        required(raw_layout, ("query",), "manifest.layout")
+        layouts = {
+            "initial_graph": dataset_layout_doc["initial_graph"],
+            "updates": dataset_layout_doc["updates"],
+            "query": raw_layout["query"],
+        }
+    else:
+        layouts = _exact_keys(meta["layout"], ("initial_graph", "query", "updates"), "metadata.layout")
     if is_v1:
         restored_q = _restore_graph_v1(query, layouts["query"], ids["Q"], labels, schema, "layout.query")
         restored_d = _restore_graph_v1(data, layouts["initial_graph"], ids["G"], labels, schema, "layout.initial_graph")
@@ -1473,67 +1541,179 @@ def _restore_verified_bundle(
     }
 
 
+def _validate_manifest_and_codec_strict(
+    directory: Path,
+    manifest: dict,
+    limits: ResourceLimits,
+) -> tuple[DatasetCodec, Path, str]:
+    """
+    Unified schema & digest validation boundary for rf40-dataset-manifest-v1 + rf40-codec-v1 (RF40-F04).
+    Runs BEFORE opening or parsing graph/stream text files.
+    """
+    required(
+        manifest,
+        ("manifest_schema", "storage_mode", "dataset_id", "codec_version", "codec_path",
+         "data_graph_path", "file_sha256"),
+        "manifest",
+    )
+    if manifest["manifest_schema"] != "rf40-dataset-manifest-v1":
+        fail(f"Unsupported manifest_schema: {manifest['manifest_schema']!r}")
+    storage_mode = manifest["storage_mode"]
+    if type(storage_mode) is not str or storage_mode not in ("dataset", "registered_native_dataset"):
+        fail(f"Unsupported manifest storage_mode: {storage_mode!r}")
+    ds_id = manifest["dataset_id"]
+    if type(ds_id) is not str or not ds_id:
+        fail("manifest.dataset_id must be a non-empty string")
+    m_cver = integer(manifest["codec_version"], "manifest.codec_version")
+    if m_cver < 1:
+        fail(f"manifest.codec_version must be >= 1, got {m_cver}")
+
+    digests = obj(manifest["file_sha256"], "manifest.file_sha256")
+    # Codec SHA-256 is ALWAYS mandatory and never bypassed
+    codec_expected = _check_digest(digests.get("codec_json"), "manifest.file_sha256.codec_json")
+    _check_digest(digests.get("data_graph"), "manifest.file_sha256.data_graph")
+    if manifest.get("query_graph_path") is not None:
+        _check_digest(digests.get("query_graph"), "manifest.file_sha256.query_graph")
+    if manifest.get("stream_path") is not None:
+        _check_digest(digests.get("stream_update"), "manifest.file_sha256.stream_update")
+    if manifest.get("dataset_layout_path") is not None:
+        _check_digest(digests.get("dataset_layout"), "manifest.file_sha256.dataset_layout")
+
+    if "codec_sha256" in manifest:
+        if _check_digest(manifest["codec_sha256"], "manifest.codec_sha256") != codec_expected:
+            fail("manifest.codec_sha256 disagrees with manifest.file_sha256.codec_json")
+
+    raw_cpath = manifest["codec_path"]
+    if type(raw_cpath) is not str or not raw_cpath:
+        fail("manifest.codec_path must be a non-empty string")
+    c_path = Path(raw_cpath)
+    if not c_path.is_absolute():
+        c_path = (directory / c_path).resolve()
+    if not c_path.exists() or not c_path.is_file():
+        fail(f"Codec file missing or not regular file: {c_path}")
+    if c_path.stat().st_size > limits.max_metadata_bytes:
+        fail(f"Codec size {c_path.stat().st_size} exceeds max_metadata_bytes={limits.max_metadata_bytes}")
+    codec_raw_bytes = c_path.read_bytes()
+    codec_disk_sha = sha256_hex(codec_raw_bytes)
+    del codec_raw_bytes
+    if codec_disk_sha != codec_expected:
+        fail("SHA-256 mismatch for codec.json")
+
+    codec_obj = DatasetCodec.from_json_file(c_path, max_bytes=limits.max_metadata_bytes)
+    if codec_obj.dataset_id != ds_id:
+        fail(f"Codec dataset_id ({codec_obj.dataset_id!r}) != manifest dataset_id ({ds_id!r})")
+    if codec_obj.codec_version != m_cver:
+        fail(f"Codec version ({codec_obj.codec_version}) != manifest codec_version ({m_cver})")
+    if "codec_logical_sha256" in manifest:
+        if _check_digest(manifest["codec_logical_sha256"], "manifest.codec_logical_sha256") != codec_obj.compute_sha256():
+            fail("manifest.codec_logical_sha256 disagrees with decoded codec structure")
+
+    return codec_obj, c_path, codec_disk_sha
+
+
+def _has_incomplete_managed_bundle_markers(directory: Path) -> str | None:
+    """Detect markers of an incomplete or damaged RF-40 managed bundle (RF40-F07)."""
+    if os.path.lexists(directory / ".rf40-managed"):
+        return ".rf40-managed"
+    if os.path.lexists(directory / "codec.json") or os.path.lexists(directory / "runs"):
+        return "codec.json/runs"
+    for entry in directory.iterdir():
+        if entry.name.startswith((".rf40-stage-", ".rf40-tmp-", ".if2-stage-")):
+            return entry.name
+    return None
+
+
 def read_rapidflow(
     input_dir: str | Path,
     k: int | None = None,
     *,
     allow_unverified_source: bool = False,
+    allow_incomplete_managed_fallback: bool = False,
+    limits: ResourceLimits = ResourceLimits(),
 ) -> tuple[dict, dict]:
     directory = Path(input_dir).resolve()
+    if not directory.is_dir():
+        fail(f"Input directory does not exist: {directory}")
     metadata_path = directory / "metadata.json"
     manifest_path = directory / "manifest.json"
 
     if os.path.lexists(metadata_path):
+        if not os.path.isfile(metadata_path):
+            fail("metadata.json is not a regular file")
+        if metadata_path.stat().st_size > limits.max_metadata_bytes:
+            fail(f"metadata.json size exceeds max_metadata_bytes={limits.max_metadata_bytes}")
         meta_bytes = metadata_path.read_bytes()
         try:
             metadata = obj(load_json_strict(meta_bytes.decode("utf-8-sig"), "metadata.json"), "metadata")
         except UnicodeDecodeError as exc:
             fail(f"metadata.json: invalid UTF-8: {exc}")
-        required(metadata, ("output_sha256",), "metadata")
+        required(metadata, ("metadata_version", "output_sha256"), "metadata")
+        if metadata["metadata_version"] not in ("rf40-meta-v2", "if2-step2.2-v1"):
+            fail(f"Unsupported metadata_version: {metadata['metadata_version']!r}")
         digests = _exact_keys(metadata["output_sha256"], GRAPH_FILES, "metadata.output_sha256")
-        data, d_sha = _stream_parse_graph_bytes_and_hash(directory / "data.graph", "data.graph")
-        query, q_sha = _stream_parse_graph_bytes_and_hash(directory / "query.graph", "query.graph")
-        updates, s_sha = _stream_parse_updates_bytes_and_hash(directory / "stream.update")
+        data, d_sha = _stream_parse_graph_bytes_and_hash(directory / "data.graph", "data.graph", limits=limits)
+        query, q_sha = _stream_parse_graph_bytes_and_hash(directory / "query.graph", "query.graph", limits=limits, max_vertices=limits.max_query_vertices)
+        updates, s_sha = _stream_parse_updates_bytes_and_hash(directory / "stream.update", limits=limits)
         file_hashes = {"data.graph": d_sha, "query.graph": q_sha, "stream.update": s_sha, "metadata.json": sha256_hex(meta_bytes)}
         del meta_bytes
         for fn in GRAPH_FILES:
             if file_hashes[fn] != _check_digest(digests[fn], "output_sha256." + fn):
                 fail(f"SHA-256 mismatch for {fn}")
         return _restore_verified_bundle(
-            query, data, updates, file_hashes, metadata, k, allow_unverified_source
+            query, data, updates, file_hashes, metadata, k, allow_unverified_source, limits=limits
         )
 
     if os.path.lexists(manifest_path):
+        if not os.path.isfile(manifest_path):
+            fail("manifest.json is not a regular file")
+        if manifest_path.stat().st_size > limits.max_metadata_bytes:
+            fail(f"manifest.json size exceeds max_metadata_bytes={limits.max_metadata_bytes}")
         man_bytes = manifest_path.read_bytes()
-        manifest = obj(load_json_strict(man_bytes.decode("utf-8-sig"), "manifest.json"), "manifest")
-        required(manifest, ("manifest_schema", "data_graph_path", "file_sha256"), "manifest")
+        try:
+            manifest = obj(load_json_strict(man_bytes.decode("utf-8-sig"), "manifest.json"), "manifest")
+        except UnicodeDecodeError as exc:
+            fail(f"manifest.json: invalid UTF-8: {exc}")
+        codec_obj, _cpath, codec_sha = _validate_manifest_and_codec_strict(directory, manifest, limits)
+
+        if not manifest.get("query_graph_path") or not manifest.get("stream_path"):
+            fail("Dataset manifest missing query_graph_path or stream_path for bundle reconstruction")
         d_path = Path(manifest["data_graph_path"])
         if not d_path.is_absolute():
             d_path = (directory / d_path).resolve()
-        c_path = Path(manifest["codec_path"])
-        if not c_path.is_absolute():
-            c_path = (directory / c_path).resolve()
-        codec_bytes = c_path.read_bytes()
-        codec_doc = obj(load_json_strict(codec_bytes.decode("utf-8-sig"), "codec.json"), "codec")
-        codec_sha = sha256_hex(codec_bytes)
-        del codec_bytes
-        if manifest["file_sha256"].get("codec_json") and codec_sha != _check_digest(manifest["file_sha256"]["codec_json"], "file_sha256.codec_json"):
-            fail("SHA-256 mismatch for codec.json")
-        if not manifest.get("query_graph_path") or not manifest.get("stream_path"):
-            fail("Dataset manifest missing query_graph_path or stream_path for bundle reconstruction")
         q_path = Path(manifest["query_graph_path"])
         if not q_path.is_absolute():
             q_path = (directory / q_path).resolve()
         s_path = Path(manifest["stream_path"])
         if not s_path.is_absolute():
             s_path = (directory / s_path).resolve()
-        data, d_sha = _stream_parse_graph_bytes_and_hash(d_path, "data.graph")
-        query, q_sha = _stream_parse_graph_bytes_and_hash(q_path, "query.graph")
-        updates, s_sha = _stream_parse_updates_bytes_and_hash(s_path)
+
+        data, d_sha = _stream_parse_graph_bytes_and_hash(d_path, "data.graph", limits=limits)
+        query, q_sha = _stream_parse_graph_bytes_and_hash(q_path, "query.graph", limits=limits, max_vertices=limits.max_query_vertices)
+        updates, s_sha = _stream_parse_updates_bytes_and_hash(s_path, limits=limits)
         for key_name, actual in (("data_graph", d_sha), ("query_graph", q_sha), ("stream_update", s_sha)):
             expected = _check_digest(manifest["file_sha256"].get(key_name), f"manifest.file_sha256.{key_name}")
             if actual != expected:
                 fail(f"Dataset SHA-256 mismatch for {key_name}")
+
+        ds_layout_doc = None
+        layout_sha = None
+        if manifest.get("dataset_layout_path") is not None:
+            lpath = Path(manifest["dataset_layout_path"])
+            if not lpath.is_absolute():
+                lpath = (directory / lpath).resolve()
+            if not lpath.is_file() or lpath.stat().st_size > limits.max_metadata_bytes:
+                fail(f"Dataset layout missing or exceeds max_metadata_bytes: {lpath}")
+            lbytes = lpath.read_bytes()
+            layout_sha = sha256_hex(lbytes)
+            if layout_sha != _check_digest(manifest["file_sha256"].get("dataset_layout"), "manifest.file_sha256.dataset_layout"):
+                fail("SHA-256 mismatch for dataset_layout")
+            ds_layout_doc = obj(load_json_strict(lbytes.decode("utf-8-sig"), "dataset_layout"), "dataset_layout")
+            if ds_layout_doc.get("layout_schema") != "rf40-dataset-layout-v1":
+                fail(f"Unsupported dataset layout_schema: {ds_layout_doc.get('layout_schema')!r}")
+            if ds_layout_doc.get("data_graph_sha256") != d_sha or ds_layout_doc.get("stream_update_sha256") != s_sha:
+                fail("Dataset layout artifact hashes disagree with verified data.graph / stream.update")
+            del lbytes
+
         file_hashes = {
             "data.graph": d_sha,
             "query.graph": q_sha,
@@ -1541,19 +1721,24 @@ def read_rapidflow(
             "codec.json": codec_sha,
             "manifest.json": sha256_hex(man_bytes),
         }
+        if layout_sha is not None:
+            file_hashes["dataset_layout"] = layout_sha
         del man_bytes
-        if "layout" in manifest and "source_schema" in manifest:
+
+        if manifest["storage_mode"] == "dataset" and "source_schema" in manifest:
             return _restore_verified_bundle(
                 query, data, updates, file_hashes, manifest, k, allow_unverified_source,
-                is_dataset_manifest=True, codec_doc=codec_doc,
+                is_dataset_manifest=True, codec_obj=codec_obj, dataset_layout_doc=ds_layout_doc,
+                limits=limits,
             )
-        # Registered native dataset (without JSON layout) converts cleanly to APX JSON using recorded/supplied k
+
+        # Registered native dataset converts cleanly to APX JSON verifying recorded/supplied k & raw identity IDs
         mk = manifest.get("k")
         use_k = integer(mk, "manifest.k") if mk is not None else integer(k, "--k")
         if k is not None and mk is not None and integer(k, "--k") != mk:
             fail("--k disagrees with manifest.k")
-        wl = Workload("apx", manifest.get("dataset_id", directory.name), use_k, query, data, updates, {"case_id": manifest.get("dataset_id", directory.name)})
-        val = validate_workload(wl)
+        wl = Workload("apx", manifest["dataset_id"], use_k, query, data, updates, {"case_id": manifest["dataset_id"]})
+        val = validate_workload(wl, limits)
         raw = _serialize_source(wl)
         return raw, {
             "mode": "dataset_text_to_apx",
@@ -1568,13 +1753,21 @@ def read_rapidflow(
             "native_runtime_tested": False,
         }
 
+    # Neither metadata.json nor manifest.json present: detect incomplete managed bundle before fallback!
+    marker = _has_incomplete_managed_bundle_markers(directory)
+    if marker is not None and not allow_incomplete_managed_fallback:
+        fail(
+            f"Incomplete managed bundle detected at {directory} (found {marker!r} without metadata.json/manifest.json); "
+            "refusing silent raw fallback conversion. Re-run conversion cleanly or pass --allow-incomplete-managed-fallback if intentional"
+        )
+
     if k is None:
         fail("metadata.json is missing; supply --k for format conversion to APX (not source restoration)")
-    data, d_sha = _stream_parse_graph_bytes_and_hash(directory / "data.graph", "data.graph")
-    query, q_sha = _stream_parse_graph_bytes_and_hash(directory / "query.graph", "query.graph")
-    updates, s_sha = _stream_parse_updates_bytes_and_hash(directory / "stream.update")
+    data, d_sha = _stream_parse_graph_bytes_and_hash(directory / "data.graph", "data.graph", limits=limits)
+    query, q_sha = _stream_parse_graph_bytes_and_hash(directory / "query.graph", "query.graph", limits=limits, max_vertices=limits.max_query_vertices)
+    updates, s_sha = _stream_parse_updates_bytes_and_hash(directory / "stream.update", limits=limits)
     workload = Workload("apx", directory.name, integer(k, "--k"), query, data, updates, {"case_id": directory.name})
-    validation = validate_workload(workload)
+    validation = validate_workload(workload, limits)
     raw = _serialize_source(workload)
     compat = compute_compatibility(workload, validation=validation, preserve_numeric_codes=True)
     return raw, {
@@ -1629,9 +1822,17 @@ def graph_to_json(
     k: int | None = None,
     *,
     allow_unverified_source: bool = False,
+    allow_incomplete_managed_fallback: bool = False,
     compact_json: bool = False,
+    limits: ResourceLimits = ResourceLimits(),
 ) -> dict:
-    raw, report = read_rapidflow(input_dir, k, allow_unverified_source=allow_unverified_source)
+    raw, report = read_rapidflow(
+        input_dir,
+        k,
+        allow_unverified_source=allow_unverified_source,
+        allow_incomplete_managed_fallback=allow_incomplete_managed_fallback,
+        limits=limits,
+    )
     return {**report, **write_json(raw, output, compact=compact_json)}
 
 
@@ -1685,7 +1886,10 @@ def main(argv: list[str] | None = None) -> int:
     reverse.add_argument("--k", type=int, help="Required without metadata; must agree with metadata when present")
     reverse.add_argument("--allow-unverified-source", action="store_true",
                          help="Explicitly allow missing source logical hash; output marked unverified")
+    reverse.add_argument("--allow-incomplete-managed-fallback", action="store_true",
+                         help="Explicitly allow raw conversion when managed bundle lacks metadata/manifest")
     reverse.add_argument("--compact-json", action="store_true", help="Emit compact JSON output without indentation bloat")
+    _add_limit_args(reverse)
 
     reg = commands.add_parser("register-dataset", help="Validate & register native .graph/.update files into codec.json + manifest.json")
     reg.add_argument("--data-graph", required=True, type=Path)
@@ -1717,12 +1921,15 @@ def main(argv: list[str] | None = None) -> int:
                 limits=limits,
             )
         elif args.direction == "graph-to-json":
+            limits = _limits_from_args(args)
             result = graph_to_json(
                 args.input_dir,
                 args.output,
                 args.k,
                 allow_unverified_source=args.allow_unverified_source,
+                allow_incomplete_managed_fallback=args.allow_incomplete_managed_fallback,
                 compact_json=args.compact_json,
+                limits=limits,
             )
         else:
             limits = _limits_from_args(args)

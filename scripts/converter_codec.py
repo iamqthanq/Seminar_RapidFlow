@@ -15,6 +15,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -108,6 +109,34 @@ def _exact_keys(value: Any, keys: tuple[str, ...], context: str) -> dict:
     return value
 
 
+def _codec_unique_pairs(pairs: list[tuple[str, Any]]) -> dict:
+    out: dict = {}
+    for k, v in pairs:
+        if k in out:
+            fail(f"codec.json: duplicate JSON key {k!r}")
+        out[k] = v
+    return out
+
+
+def _codec_finite_float(text: str) -> float:
+    val = float(text)
+    if not math.isfinite(val):
+        fail("codec.json: non-finite number is forbidden")
+    return val
+
+
+def load_json_strict_codec(text: str, context: str = "codec.json") -> Any:
+    try:
+        return json.loads(
+            text,
+            object_pairs_hook=_codec_unique_pairs,
+            parse_float=_codec_finite_float,
+            parse_constant=lambda tok: fail(f"{context}: invalid JSON constant {tok}"),
+        )
+    except json.JSONDecodeError as exc:
+        fail(f"{context}: invalid JSON at line {exc.lineno}, column {exc.colno}: {exc.msg}")
+
+
 @dataclass(frozen=True, slots=True)
 class IdMap:
     """Memory-efficient bidirectional vertex ID mapping (identity fast-path aware)."""
@@ -116,27 +145,29 @@ class IdMap:
     # When not identity: ext_by_dense is sorted external IDs so index == dense_id
     ext_by_dense: list[int] | None = None
     dense_by_ext: dict[int, int] | None = None
+    raw_identity_sparse: bool = False
 
     @classmethod
-    def from_external_ids(cls, external_ids_iter) -> "IdMap":
+    def from_external_ids(cls, external_ids_iter, *, raw_identity: bool = False) -> "IdMap":
         ext_sorted = sorted(external_ids_iter)
         n = len(ext_sorted)
         if ext_sorted and ext_sorted[0] == 0 and ext_sorted[-1] == n - 1:
-            # Since external IDs were distinct (validated upstream), min==0 and max==n-1 => exact 0..n-1
-            return cls(is_identity=True, count=n)
+            return cls(is_identity=True, count=n, raw_identity_sparse=False)
         if n == 0:
-            return cls(is_identity=True, count=0)
+            return cls(is_identity=True, count=0, raw_identity_sparse=False)
+        if raw_identity:
+            return cls(is_identity=False, count=n, ext_by_dense=ext_sorted, dense_by_ext=None, raw_identity_sparse=True)
         dmap = {ext: idx for idx, ext in enumerate(ext_sorted)}
-        return cls(is_identity=False, count=n, ext_by_dense=ext_sorted, dense_by_ext=dmap)
+        return cls(is_identity=False, count=n, ext_by_dense=ext_sorted, dense_by_ext=dmap, raw_identity_sparse=False)
 
     def to_dense(self, ext_id: int) -> int:
-        if self.is_identity:
+        if self.is_identity or self.raw_identity_sparse:
             return ext_id
         assert self.dense_by_ext is not None
         return self.dense_by_ext[ext_id]
 
     def to_external(self, dense_id: int) -> int:
-        if self.is_identity:
+        if self.is_identity or self.raw_identity_sparse:
             return dense_id
         assert self.ext_by_dense is not None
         return self.ext_by_dense[dense_id]
@@ -145,6 +176,8 @@ class IdMap:
         if self.is_identity:
             return {"kind": "identity", "count": self.count}
         assert self.ext_by_dense is not None
+        if self.raw_identity_sparse:
+            return {"kind": "raw_identity_sparse", "vertex_ids": self.ext_by_dense}
         return {"kind": "explicit_list", "external_ids": self.ext_by_dense}
 
     def to_legacy_v1_json(self) -> dict[str, Any]:
@@ -183,6 +216,19 @@ def decode_id_map(raw: Any, context: str, *, require_v1_strict: bool = False) ->
                     fail(f"{context}: duplicate external_id {val}")
                 seen.add(val)
                 out[dense] = val
+            return out
+        if kind == "raw_identity_sparse":
+            _exact_keys(m, ("kind", "vertex_ids"), context)
+            vids_list = arr(m["vertex_ids"], f"{context}.vertex_ids")
+            check_capacity(len(vids_list), 0)
+            out = {}
+            for idx, vid in enumerate(vids_list):
+                val = integer(vid, f"{context}.vertex_ids[{idx}]")
+                if not INT64_MIN <= val <= INT64_MAX:
+                    fail(f"{context}: raw vertex ID outside int64 range")
+                if val in out:
+                    fail(f"{context}: duplicate raw vertex_id {val}")
+                out[val] = val
             return out
         fail(f"{context}: unsupported id_mapping kind {kind!r}")
 
@@ -446,35 +492,117 @@ class DatasetCodec:
         return c
 
     @classmethod
-    def from_json_file(cls, path: Path) -> "DatasetCodec":
+    def build_raw_identity(
+        cls,
+        dataset_id: str,
+        data_ext_ids_iter,
+        data_v_labels: set[int],
+        data_and_stream_e_labels: set[int],
+    ) -> "DatasetCodec":
+        """
+        Strict identity codec for by-reference raw .graph / .update registration (RF40-F01/F02).
+        Never remaps raw text label values: all observed labels MUST fit [0, MAX_NATIVE_COUNT].
+        """
+        id_map = IdMap.from_external_ids(data_ext_ids_iter, raw_identity=True)
+        for scope, s_set in (("vertex", data_v_labels), ("edge_and_stream", data_and_stream_e_labels)):
+            for x in sorted(s_set):
+                val = integer(x, f"raw {scope} label")
+                if val < 0:
+                    fail(f"Raw by-reference registration rejects negative {scope} label {val}")
+                if val > MAX_NATIVE_COUNT:
+                    fail(f"Raw by-reference registration rejects reserved/overflow {scope} label {val} > {MAX_NATIVE_COUNT}")
+        v_map = {("int", x): x for x in sorted(data_v_labels)}
+        e_map = {("int", x): x for x in sorted(data_and_stream_e_labels)}
+        c = cls(
+            dataset_id=dataset_id,
+            codec_version=1,
+            data_vertex_mapping=id_map,
+            vertex_labels=v_map,
+            edge_labels=e_map,
+            numeric_preserved=True,
+        )
+        c.codec_sha256 = c.compute_sha256()
+        return c
+
+    @classmethod
+    def from_json_file(cls, path: Path, *, max_bytes: int | None = None) -> "DatasetCodec":
+        if not path.exists() or not path.is_file():
+            fail(f"Codec file does not exist or is not a regular file: {path}")
+        if max_bytes is not None and path.stat().st_size > max_bytes:
+            fail(f"Codec file size {path.stat().st_size} exceeds limit {max_bytes}")
         raw_bytes = path.read_bytes()
-        doc = json.loads(raw_bytes.decode("utf-8"))
-        required(doc, ("codec_schema", "dataset_id", "codec_version",
+        try:
+            text = raw_bytes.decode("utf-8-sig")
+        except UnicodeDecodeError as exc:
+            fail(f"codec.json: invalid UTF-8: {exc}")
+        doc = obj(load_json_strict_codec(text, str(path.name)), "codec")
+        allowed_keys = {
+            "codec_schema", "dataset_id", "codec_version", "numeric_preserved",
+            "data_vertex_mapping", "vertex_label_mapping", "edge_label_mapping",
+            "parent_codec_sha256",
+        }
+        unknown = set(doc) - allowed_keys
+        if unknown:
+            fail(f"codec.json: unknown field(s): {sorted(unknown)}")
+        required(doc, ("codec_schema", "dataset_id", "codec_version", "numeric_preserved",
                        "data_vertex_mapping", "vertex_label_mapping", "edge_label_mapping"), "codec")
         if doc["codec_schema"] != "rf40-codec-v1":
             fail(f"Unsupported codec_schema: {doc['codec_schema']!r}")
+        ds_id = doc["dataset_id"]
+        if type(ds_id) is not str or not ds_id:
+            fail("codec.dataset_id must be a non-empty string")
+        ver = integer(doc["codec_version"], "codec.codec_version")
+        if ver < 1:
+            fail(f"codec.codec_version must be >= 1, got {ver}")
+        num_pres = doc["numeric_preserved"]
+        if type(num_pres) is not bool:
+            fail("codec.numeric_preserved must be boolean")
+        parent_sha = doc.get("parent_codec_sha256")
+        if ver > 1:
+            if parent_sha is None:
+                fail("codec.json: codec_version > 1 requires parent_codec_sha256")
+            _check_digest(parent_sha, "codec.parent_codec_sha256")
+        elif parent_sha is not None:
+            _check_digest(parent_sha, "codec.parent_codec_sha256")
+
         inv_ids = decode_id_map(doc["data_vertex_mapping"], "codec.data_vertex_mapping")
-        ext_list = [inv_ids[d] for d in range(len(inv_ids))]
-        is_ident = (ext_list == list(range(len(inv_ids))))
-        id_map = IdMap(
-            is_identity=is_ident,
-            count=len(inv_ids),
-            ext_by_dense=None if is_ident else ext_list,
-            dense_by_ext=None if is_ident else {ext: d for d, ext in enumerate(ext_list)},
-        )
+        id_kind = doc["data_vertex_mapping"].get("kind")
+        if id_kind == "raw_identity_sparse":
+            id_map = IdMap(
+                is_identity=False,
+                count=len(inv_ids),
+                ext_by_dense=sorted(inv_ids.keys()),
+                dense_by_ext=None,
+                raw_identity_sparse=True,
+            )
+        else:
+            ext_list = [inv_ids[d] for d in range(len(inv_ids))]
+            is_ident = (ext_list == list(range(len(inv_ids))))
+            id_map = IdMap(
+                is_identity=is_ident,
+                count=len(inv_ids),
+                ext_by_dense=None if is_ident else ext_list,
+                dense_by_ext=None if is_ident else {ext: d for d, ext in enumerate(ext_list)},
+                raw_identity_sparse=False,
+            )
+
         v_inv = decode_label_table(doc["vertex_label_mapping"], "codec.vertex_label_mapping")
         e_inv = decode_label_table(doc["edge_label_mapping"], "codec.edge_label_mapping")
+        if num_pres:
+            for sname, tbl in (("vertex", v_inv), ("edge", e_inv)):
+                for code, val in tbl.items():
+                    if type(val) is not int or val != code:
+                        fail(f"codec.json: numeric_preserved=true contradicts {sname} mapping code={code} -> {val!r}")
+
         c = cls(
-            dataset_id=str(doc["dataset_id"]),
-            codec_version=integer(doc["codec_version"], "codec.codec_version"),
+            dataset_id=ds_id,
+            codec_version=ver,
             data_vertex_mapping=id_map,
             vertex_labels={typed_key(val): code for code, val in v_inv.items()},
             edge_labels={typed_key(val): code for code, val in e_inv.items()},
-            numeric_preserved=bool(doc.get("numeric_preserved", False)),
-            parent_codec_sha256=doc.get("parent_codec_sha256"),
+            numeric_preserved=num_pres,
+            parent_codec_sha256=parent_sha,
         )
-        c.codec_sha256 = sha256_hex(raw_bytes) if "codec_file_sha256" not in doc else doc["codec_file_sha256"]
-        # Store exact logical digest separately
         c.codec_sha256 = c.compute_sha256()
         return c
 

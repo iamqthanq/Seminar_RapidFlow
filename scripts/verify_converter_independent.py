@@ -131,10 +131,16 @@ def extract_source_semantics(schema: str, raw: dict) -> dict[str, Any]:
         updates = [(op_map[u["op"]], u["u"], u["v"], u["label"]) for u in raw["updates"]]
         cid = raw.get("case_id", "workload")
 
+    exec_cfg = {}
+    for key_cfg in ("max_work", "continue_on_error", "allow_recovery"):
+        if key_cfg in raw:
+            exec_cfg[key_cfg] = raw[key_cfg]
+
     return {
         "schema": schema,
         "case_id": cid,
         "k": k_val,
+        "exec_cfg": exec_cfg,
         "q_vertices": q_v,
         "q_edges": q_e,
         "g_vertices": g_v,
@@ -208,6 +214,11 @@ def _decode_id_table(id_obj: Any, text_vids: set[int], name: str) -> dict[int, i
         if text_vids != set(range(len(ext_list))):
             raise IndependentVerificationError(f"{name}: text IDs not contiguous 0..N-1")
         return {i: ext_list[i] for i in range(len(ext_list))}
+    if isinstance(id_obj, dict) and id_obj.get("kind") == "raw_identity_sparse":
+        vids = list(id_obj["vertex_ids"])
+        if len(vids) != len(set(vids)) or set(vids) != text_vids:
+            raise IndependentVerificationError(f"{name}: raw_identity_sparse vertex_ids != text vertices")
+        return {v: v for v in vids}
     raise IndependentVerificationError(f"{name}: unrecognized id mapping representation")
 
 
@@ -254,8 +265,15 @@ def verify_bundle_against_source(
     meta_file = bundle_dir / "metadata.json"
 
     if manifest_file.exists() and not meta_file.exists():
-        # Dataset mode run/manifest bundle
+        # Dataset mode run/manifest bundle (strict RF40-F05 schema + codec integrity checks!)
         man = _parse_json_unique(manifest_file.read_text(encoding="utf-8"))
+        if man.get("manifest_schema") != "rf40-dataset-manifest-v1":
+            raise IndependentVerificationError(f"Unsupported manifest_schema: {man.get('manifest_schema')!r}")
+        if type(man.get("dataset_id")) is not str or not man["dataset_id"]:
+            raise IndependentVerificationError("Invalid or missing manifest.dataset_id")
+        if type(man.get("codec_version")) is not int or man["codec_version"] < 1:
+            raise IndependentVerificationError(f"Invalid manifest.codec_version: {man.get('codec_version')!r}")
+
         data_path = Path(man["data_graph_path"])
         if not data_path.is_absolute():
             data_path = (bundle_dir / data_path).resolve()
@@ -268,19 +286,51 @@ def verify_bundle_against_source(
         c_path = codec_path or Path(man["codec_path"])
         if not c_path.is_absolute():
             c_path = (bundle_dir / c_path).resolve()
-        codec_doc = _parse_json_unique(c_path.read_text(encoding="utf-8"))
-        k_val = int(man["k"])
+
+        c_bytes = c_path.read_bytes()
+        c_actual_sha = _sha256_bytes(c_bytes)
+        file_hashes_man = man.get("file_sha256") or {}
+        if "codec_json" not in file_hashes_man or c_actual_sha != file_hashes_man["codec_json"]:
+            raise IndependentVerificationError("Manifest file_sha256.codec_json missing or mismatch")
+        if "codec_sha256" in man and man["codec_sha256"] != c_actual_sha:
+            raise IndependentVerificationError("Manifest codec_sha256 mismatch")
+
+        codec_doc = _parse_json_unique(c_bytes.decode("utf-8"))
+        if codec_doc.get("codec_schema") != "rf40-codec-v1":
+            raise IndependentVerificationError(f"Unsupported codec_schema: {codec_doc.get('codec_schema')!r}")
+        if codec_doc.get("dataset_id") != man["dataset_id"]:
+            raise IndependentVerificationError("Codec dataset_id disagrees with manifest")
+        if type(codec_doc.get("codec_version")) is not int or codec_doc["codec_version"] != man["codec_version"]:
+            raise IndependentVerificationError("Codec version disagrees with manifest")
+
+        if man.get("dataset_layout_path") is not None:
+            lpath = Path(man["dataset_layout_path"])
+            if not lpath.is_absolute():
+                lpath = (bundle_dir / lpath).resolve()
+            l_bytes = lpath.read_bytes()
+            if "dataset_layout" not in file_hashes_man or _sha256_bytes(l_bytes) != file_hashes_man["dataset_layout"]:
+                raise IndependentVerificationError("Manifest file_sha256.dataset_layout missing or mismatch")
+
+        if type(man.get("k")) is not int:
+            raise IndependentVerificationError(f"Manifest k must be exact integer, got {man.get('k')!r}")
+        k_val = man["k"]
         g_verts, g_edges = parse_rapidflow_graph_file(data_path)
         q_verts, q_edges = parse_rapidflow_graph_file(query_path)
         st_updates = parse_rapidflow_stream_file(stream_path)
 
         # Verify file hashes recorded in manifest
-        if _sha256_bytes(data_path.read_bytes()) != man["file_sha256"]["data_graph"]:
+        if _sha256_bytes(data_path.read_bytes()) != file_hashes_man.get("data_graph"):
             raise IndependentVerificationError("Manifest data_graph SHA-256 mismatch")
-        if _sha256_bytes(query_path.read_bytes()) != man["file_sha256"]["query_graph"]:
+        if _sha256_bytes(query_path.read_bytes()) != file_hashes_man.get("query_graph"):
             raise IndependentVerificationError("Manifest query_graph SHA-256 mismatch")
-        if _sha256_bytes(stream_path.read_bytes()) != man["file_sha256"]["stream_update"]:
+        if _sha256_bytes(stream_path.read_bytes()) != file_hashes_man.get("stream_update"):
             raise IndependentVerificationError("Manifest stream_update SHA-256 mismatch")
+
+        # Verify execution config parity against source JSON
+        meta_extras = man.get("source_extra_fields") or {}
+        for kcfg, vcfg in src["exec_cfg"].items():
+            if kcfg not in meta_extras or meta_extras[kcfg] != vcfg or type(meta_extras[kcfg]) is not type(vcfg):
+                raise IndependentVerificationError(f"Manifest execution config mismatch on {kcfg}")
 
         g_id_map = _decode_id_table(codec_doc["data_vertex_mapping"], set(g_verts), "codec.data_vertices")
         q_id_map = _decode_id_table(man["query_vertex_mapping"], set(q_verts), "manifest.query_vertices")
@@ -288,7 +338,7 @@ def verify_bundle_against_source(
         e_lbl_map = _decode_label_table(codec_doc["edge_label_mapping"], "codec.elabels")
         # Merge any query-local extensions (MUST NOT collide with dataset codes!)
         for scope_name, base_map in (("vertex", v_lbl_map), ("edge", e_lbl_map)):
-            ext_tbl = man.get("query_label_extensions", {}).get(scope_name)
+            ext_tbl = (man.get("query_label_extensions") or {}).get(scope_name)
             if ext_tbl:
                 ext_dec = _decode_label_table(ext_tbl, f"query_ext.{scope_name}")
                 used_vals = {_typed(v) for v in base_map.values()}
@@ -323,7 +373,14 @@ def verify_bundle_against_source(
         g_verts, g_edges = parse_rapidflow_graph_file(data_path)
         q_verts, q_edges = parse_rapidflow_graph_file(query_path)
         st_updates = parse_rapidflow_stream_file(stream_path)
-        k_val = int(meta["k"])
+        if type(meta.get("k")) is not int:
+            raise IndependentVerificationError(f"Metadata k must be exact integer, got {meta.get('k')!r}")
+        k_val = meta["k"]
+
+        meta_extras = meta.get("source_extra_fields") or {}
+        for kcfg, vcfg in src["exec_cfg"].items():
+            if kcfg not in meta_extras or meta_extras[kcfg] != vcfg or type(meta_extras[kcfg]) is not type(vcfg):
+                raise IndependentVerificationError(f"Metadata execution config mismatch on {kcfg}")
 
         mver = meta["metadata_version"]
         if mver == "if2-step2.2-v1":
@@ -338,12 +395,13 @@ def verify_bundle_against_source(
             e_lbl_map = _decode_label_table(meta["label_mapping"]["edge"], "v2.lbl.e")
             # Merge query-only extensions if stored under v2 dataset-aware lossless
             for scope_name, base_map in (("vertex", v_lbl_map), ("edge", e_lbl_map)):
-                ext_tbl = meta.get("query_label_extensions", {}).get(scope_name)
+                ext_tbl = (meta.get("query_label_extensions") or {}).get(scope_name)
                 if ext_tbl:
                     ext_dec = _decode_label_table(ext_tbl, f"v2.qext.{scope_name}")
+                    used_vals = {_typed(v) for v in base_map.values()}
                     for code, val in ext_dec.items():
-                        if code in base_map:
-                            raise IndependentVerificationError(f"Query extension collision {code}")
+                        if code in base_map or _typed(val) in used_vals:
+                            raise IndependentVerificationError(f"Query extension collision {code}/{val!r}")
                         base_map[code] = val
         else:
             raise IndependentVerificationError(f"Unsupported metadata version: {mver!r}")
@@ -455,6 +513,9 @@ def verify_bundle_against_source(
 
     return {
         "status": "PASS",
+        "integrity_status": "PASS",
+        "semantic_status": "PASS",
+        "execution_config_status": "PASS",
         "case_id": src["case_id"],
         "schema": schema,
         "k": k_val,
@@ -474,11 +535,15 @@ def main() -> int:
     ap.add_argument("--codec", type=Path)
     ap.add_argument("--m0-parity", action="store_true")
     args = ap.parse_args()
-    res = verify_bundle_against_source(
-        args.source, args.bundle_dir, args.case_id, args.case_index, args.codec, args.m0_parity
-    )
-    print(json.dumps(res, ensure_ascii=False, indent=2))
-    return 0
+    try:
+        res = verify_bundle_against_source(
+            args.source, args.bundle_dir, args.case_id, args.case_index, args.codec, args.m0_parity
+        )
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+        return 0
+    except (IndependentVerificationError, OSError, ValueError, KeyError, json.JSONDecodeError) as exc:
+        print(f"Independent verification FAILED: {exc}", file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":

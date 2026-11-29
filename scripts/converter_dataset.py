@@ -52,6 +52,7 @@ from converter_codec import (
 from converter_io import (
     ResourceLimits,
     check_disk_headroom,
+    iter_bounded_lines,
     pre_admit_input_file,
     publish_staged_bundle,
     write_bytes_hashed,
@@ -385,6 +386,26 @@ def slugify(text: str, max_len: int = 72) -> str:
     return s or "item"
 
 
+def _hash_lines_in_memory(lines_iter, encoding: str = "ascii") -> tuple[str, int]:
+    """Compute SHA-256 and byte size directly in streaming RAM buffers (zero temp disk writes)."""
+    hasher = hashlib.sha256()
+    total = 0
+    buf: list[str] = []
+    for line in lines_iter:
+        buf.append(line)
+        if len(buf) >= 4096:
+            chunk = "".join(buf).encode(encoding)
+            buf.clear()
+            hasher.update(chunk)
+            total += len(chunk)
+    if buf:
+        chunk = "".join(buf).encode(encoding)
+        buf.clear()
+        hasher.update(chunk)
+        total += len(chunk)
+    return hasher.hexdigest(), total
+
+
 def _write_shared_artifact_or_verify_identical(
     target_path: Path,
     lines_iter_factory: Callable[[], Any],
@@ -393,8 +414,7 @@ def _write_shared_artifact_or_verify_identical(
     """
     Write an immutable dataset artifact (data.graph, stream.update, query.graph)
     atomically via temporary staging + lock file if absent, OR verify exact
-    SHA-256 identity if already present (never overwrites with different bytes).
-    Returns (sha256, byte_size, "created" | "reused_verified").
+    SHA-256 identity in streaming RAM without touching temp disk if already present!
     """
     target_path = target_path.resolve()
     target_path.parent.mkdir(parents=True, exist_ok=True)
@@ -407,18 +427,10 @@ def _write_shared_artifact_or_verify_identical(
 
     tmp_path: Path | None = None
     try:
-        stage_dir = target_path.parent
-        # Always write content to a temp file to compute hash reliably & compare if target exists
-        tmp_name = f".rf40-tmp-{os.getpid()}-{target_path.name}"
-        tmp_path = stage_dir / tmp_name
-        if os.path.lexists(tmp_path):
-            tmp_path.unlink()
-        digest, size = write_lines_hashed(tmp_path, lines_iter_factory(), encoding="ascii")
-
         if os.path.lexists(target_path):
             if target_path.is_symlink() or not target_path.is_file():
                 fail(f"Refusing non-regular file target: {target_path}")
-            # Stream existing file SHA-256
+            digest, _ = _hash_lines_in_memory(lines_iter_factory(), encoding="ascii")
             ex_hash = hashlib.sha256()
             ex_size = 0
             with target_path.open("rb") as fh:
@@ -434,10 +446,14 @@ def _write_shared_artifact_or_verify_identical(
                     f"from newly encoded bytes ({ex_hash.hexdigest()[:12]} vs {digest[:12]}). "
                     "Do not reuse incompatible IDs/codec across different G or S!"
                 )
-            tmp_path.unlink()
-            tmp_path = None
             return ex_hash.hexdigest(), ex_size, "reused_verified"
 
+        stage_dir = target_path.parent
+        tmp_name = f".rf40-tmp-{os.getpid()}-{target_path.name}"
+        tmp_path = stage_dir / tmp_name
+        if os.path.lexists(tmp_path):
+            tmp_path.unlink()
+        digest, size = write_lines_hashed(tmp_path, lines_iter_factory(), encoding="ascii")
         tmp_path.replace(target_path)
         tmp_path = None
         return digest, size, "created"
@@ -446,6 +462,28 @@ def _write_shared_artifact_or_verify_identical(
             tmp_path.unlink()
         if lock_path.exists():
             lock_path.unlink()
+
+
+def _write_shared_bytes_or_verify_identical(target_path: Path, content: bytes) -> tuple[str, int, str]:
+    target_path = target_path.resolve()
+    target_path.parent.mkdir(parents=True, exist_ok=True)
+    digest = sha256_hex(content)
+    if os.path.lexists(target_path):
+        if target_path.is_symlink() or not target_path.is_file():
+            fail(f"Refusing non-regular target: {target_path}")
+        existing_bytes = target_path.read_bytes()
+        if sha256_hex(existing_bytes) != digest:
+            fail(f"Dataset shared metadata mismatch at {target_path}")
+        return digest, len(existing_bytes), "reused_verified"
+    tmp_path = target_path.parent / f".rf40-tmp-{os.getpid()}-{target_path.name}"
+    try:
+        write_bytes_hashed(tmp_path, content)
+        tmp_path.replace(target_path)
+    except Exception:
+        if tmp_path.exists():
+            tmp_path.unlink()
+        raise
+    return digest, len(content), "created"
 
 
 def write_dataset_mode(
@@ -480,14 +518,18 @@ def write_dataset_mode(
     check_disk_headroom(dataset_dir, limits.min_free_disk_bytes, limits)
 
     # Check native-strict rules upfront if requested
-    if native_strict and not compatibility_fn(workload, precheck_only=True)["apx_native"]["external_integers_fit_int64"]:
-        fail("Native strict rejection: external integers exceed APX int64 range")
+    if native_strict:
+        apx_pre = compatibility_fn(workload, precheck_only=True)["apx_native"]
+        if not apx_pre["external_integers_fit_int64"]:
+            fail("Native strict rejection: external integers exceed APX int64 range")
+        if not apx_pre["execution_config_valid"]:
+            fail(f"Native strict rejection: invalid execution config: {apx_pre['execution_config_violations']}")
 
     default_codec_file = dataset_dir / "codec.json"
     resolved_codec_file = codec_path.resolve() if codec_path is not None else default_codec_file
 
     if os.path.lexists(resolved_codec_file):
-        base_codec = DatasetCodec.from_json_file(resolved_codec_file)
+        base_codec = DatasetCodec.from_json_file(resolved_codec_file, max_bytes=limits.max_metadata_bytes)
     elif codec_path is not None:
         fail(f"Supplied --codec path does not exist: {codec_path}")
     else:
@@ -637,6 +679,18 @@ def write_dataset_mode(
     run_dir_parent = dataset_dir / "runs"
     run_dir = run_dir_parent / f"{run_id_base}_{run_suffix}"
 
+    # Externalize shared dataset archival layout (RF40-F08) so per-run manifest.json stays O(|Q|)!
+    ds_layout_obj = {
+        "layout_schema": "rf40-dataset-layout-v1",
+        "data_graph_sha256": data_sha,
+        "stream_update_sha256": stream_sha,
+        "initial_graph": data_layout,
+        "updates": updates_layout,
+    }
+    ds_layout_bytes = (json.dumps(ds_layout_obj, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False) + "\n").encode("utf-8")
+    layout_file = dataset_dir / "layouts" / f"{data_sha[:12]}_{stream_sha[:12]}_layout.json"
+    layout_sha, _layout_bytes_len, _layout_state = _write_shared_bytes_or_verify_identical(layout_file, ds_layout_bytes)
+
     codec_sha_disk = sha256_hex(active_codec_file.read_bytes())
 
     manifest: dict[str, Any] = {
@@ -658,11 +712,13 @@ def write_dataset_mode(
         "data_graph_path": os.path.relpath(data_file, run_dir),
         "query_graph_path": os.path.relpath(query_file, run_dir),
         "stream_path": os.path.relpath(stream_file, run_dir),
+        "dataset_layout_path": os.path.relpath(layout_file, run_dir),
         "file_sha256": {
             "data_graph": data_sha,
             "query_graph": query_sha,
             "stream_update": stream_sha,
             "codec_json": codec_sha_disk,
+            "dataset_layout": layout_sha,
         },
         "file_bytes": {
             "data_graph": data_bytes,
@@ -682,9 +738,7 @@ def write_dataset_mode(
         },
         "label_policy": "dataset-codec-v1 typed (int before str); query-local ephemeral extensions",
         "layout": {
-            "initial_graph": data_layout,
             "query": query_layout,
-            "updates": updates_layout,
         },
         "validation": validation,
         "dstar03_logical_fingerprints": workload.logical_fingerprints,
@@ -694,8 +748,9 @@ def write_dataset_mode(
     manifest_bytes = (json.dumps(manifest, ensure_ascii=False, sort_keys=True, indent=2, allow_nan=False) + "\n").encode("utf-8")
 
     def stage_run(staging: Path) -> tuple[list[str], str]:
+        write_bytes_hashed(staging / ".rf40-managed", b'{"schema":"rf40-managed-v1","kind":"dataset_run"}\n')
         write_bytes_hashed(staging / "manifest.json", manifest_bytes)
-        return [], "manifest.json"
+        return [".rf40-managed"], "manifest.json"
 
     publish_staged_bundle(run_dir_parent, run_dir, stage_run)
 
@@ -726,22 +781,24 @@ def _stream_parse_graph_file(
     context: str,
     max_vertices: int,
     max_edges: int,
-    preserve_numeric_codes: bool,
-) -> tuple[str, int, dict[int, int], set[int], set[int], list[str], int]:
+    limits: ResourceLimits,
+    *,
+    return_edge_state: bool = False,
+) -> tuple[str, int, dict[int, int], set[int], set[int], list[str], int, dict[tuple[int, int], int]]:
     """
-    Validate a native RapidFlow .graph file using streaming line iteration.
-    Returns (sha256, bytes_size, vertices_label_by_id, v_labels_set, e_labels_set, violations, edges_count).
+    Validate a native RapidFlow .graph file using bounded streaming chunked lines.
+    Checks G/Q vertex IDs and label numeric constraints including reserved APX sentinels.
     """
     hasher = hashlib.sha256()
     size_bytes = 0
     verts: dict[int, int] = {}
-    edges_seen: set[tuple[int, int]] = set()
+    edges_state: dict[tuple[int, int], int] = {}
     v_labels: set[int] = set()
     e_labels: set[int] = set()
     edge_count = 0
 
     with path.open("rb") as fb:
-        for lineno, raw_line in enumerate(fb, 1):
+        for lineno, raw_line in iter_bounded_lines(fb, limits.max_line_bytes, limits.max_input_bytes):
             hasher.update(raw_line)
             size_bytes += len(raw_line)
             if lineno == 1 and raw_line.startswith(b"\xef\xbb\xbf"):
@@ -773,14 +830,14 @@ def _stream_parse_graph_file(
                 if u == v or u not in verts or v not in verts:
                     fail(f"{context}:{lineno}: invalid edge endpoints ({u}, {v})")
                 key = (u, v) if u < v else (v, u)
-                if key in edges_seen:
+                if key in edges_state:
                     fail(f"{context}:{lineno}: duplicate undirected edge {key}")
-                edges_seen.add(key)
+                edges_state[key] = elbl
                 e_labels.add(elbl)
             else:
                 fail(f"{context}:{lineno}: expected 'v ID LABEL' or 'e U V LABEL'")
 
-    check_capacity(len(verts), len(edges_seen))
+    check_capacity(len(verts), len(edges_state))
     if not verts:
         fail(f"{context}: graph cannot be empty")
 
@@ -788,16 +845,19 @@ def _stream_parse_graph_file(
     if set(verts.keys()) != set(range(len(verts))):
         if any(i < 0 for i in verts):
             violations.append(f"{context}_NEGATIVE_VERTEX_ID")
-        if any(i > UINT32_MAX for i in verts):
-            violations.append(f"{context}_VERTEX_ID_EXCEEDS_UINT32")
+        if any(i > MAX_NATIVE_COUNT for i in verts):
+            violations.append(f"{context}_VERTEX_ID_RESERVED_OR_EXCEEDS_UINT32")
         violations.append(f"{context}_SPARSE_VERTEX_IDS")
-    if preserve_numeric_codes:
-        for name, lset in (("VERTEX_LABEL", v_labels), ("EDGE_LABEL", e_labels)):
-            if any(x < 0 for x in lset):
-                violations.append(f"{name}_NEGATIVE")
-            if any(x > UINT32_MAX for x in lset):
-                violations.append(f"{name}_EXCEEDS_UINT32")
-    return hasher.hexdigest(), size_bytes, verts, v_labels, e_labels, violations, len(edges_seen)
+    for name, lset in ((f"{context}_VERTEX_LABEL", v_labels), (f"{context}_EDGE_LABEL", e_labels)):
+        if any(x < 0 for x in lset):
+            violations.append(f"{name}_NEGATIVE")
+        if any(x > MAX_NATIVE_COUNT for x in lset):
+            violations.append(f"{name}_RESERVED_OR_EXCEEDS_UINT32")
+    ecount = len(edges_state)
+    return (
+        hasher.hexdigest(), size_bytes, verts, v_labels, e_labels, violations,
+        ecount, edges_state if return_edge_state else {},
+    )
 
 
 def _parse_int64(tok: str, context: str) -> int:
@@ -823,44 +883,49 @@ def register_existing_graph_dataset(
     edge_connectivity_fn: Callable[[list[int], list[tuple[int, int]]], int] | None = None,
 ) -> dict[str, Any]:
     """
-    Fast registration path for native RapidFlow .graph / .update datasets without JSON conversion.
-    Validates grammar, dynamic update legality, optional query connectivity & k, writes codec.json
-    + manifest.json pointing to verified hashes and source paths.
+    Fast by-reference registration path for native RapidFlow .graph / .update datasets.
+    Because raw text files are referenced unchanged (not rewritten/remapped), registration
+    requires strict numeric identity (preserve_numeric_codes=True) with every observed text
+    code faithfully mapped inside codec.json (RF40-F01, F02, F06, F07).
     """
+    if not preserve_numeric_codes:
+        fail(
+            "register-dataset registers existing raw files by reference and cannot remap labels with "
+            "--no-preserve-numeric-codes; use json-to-graph or omit --no-preserve-numeric-codes"
+        )
+
+    output_dir = output_dir.resolve()
+    if os.path.lexists(output_dir / "manifest.json") or os.path.lexists(output_dir / "codec.json"):
+        fail(f"Output already exists in {output_dir}; refusing to overwrite registered dataset")
+    check_disk_headroom(output_dir, limits.min_free_disk_bytes, limits)
+
     data_graph = data_graph.resolve()
     pre_admit_input_file(data_graph, limits)
-    d_sha, d_bytes, d_verts, d_vlbls, d_elbls, d_viols, d_ecount = _stream_parse_graph_file(
-        data_graph, "G", limits.max_vertices, limits.max_edges, preserve_numeric_codes
+    d_sha, d_bytes, d_verts, d_vlbls, d_elbls, d_viols, d_ecount, edges_state = _stream_parse_graph_file(
+        data_graph, "G", limits.max_vertices, limits.max_edges, limits,
+        return_edge_state=(stream_path is not None),
     )
 
-    # Rebuild dynamic edge state concisely to verify stream legality cleanly
-    edges_state: dict[tuple[int, int], int] = {}
-    with data_graph.open("r", encoding="utf-8-sig") as f:
-        for line in f:
-            s = line.strip()
-            if not s or s.startswith("#") or s == "c" or s.startswith("c "):
-                continue
-            toks = s.split()
-            if toks[0] == "e":
-                u, v, el = int(toks[1]), int(toks[2]), int(toks[3])
-                edges_state[(u, v) if u < v else (v, u)] = el
-
-    peak_edges = len(edges_state)
+    peak_edges = d_ecount
     upd_count = 0
     s_sha = None
     s_bytes = 0
     s_elbls: set[int] = set()
+    s_viols: list[str] = []
     if stream_path is not None:
         stream_path = stream_path.resolve()
         pre_admit_input_file(stream_path, limits)
         s_hash = hashlib.sha256()
         with stream_path.open("rb") as fb:
-            for lineno, raw_line in enumerate(fb, 1):
+            for lineno, raw_line in iter_bounded_lines(fb, limits.max_line_bytes, limits.max_input_bytes):
                 s_hash.update(raw_line)
                 s_bytes += len(raw_line)
                 if lineno == 1 and raw_line.startswith(b"\xef\xbb\xbf"):
                     raw_line = raw_line[3:]
-                s = raw_line.decode("utf-8").strip()
+                try:
+                    s = raw_line.decode("utf-8").strip()
+                except UnicodeDecodeError as exc:
+                    fail(f"stream:{lineno}: invalid UTF-8: {exc}")
                 if not s or s.startswith("#") or s == "c" or s.startswith("c "):
                     continue
                 toks = s.split()
@@ -879,6 +944,8 @@ def register_existing_graph_dataset(
                     if key in edges_state:
                         fail(f"stream:{lineno}: duplicate insert of existing edge {key}")
                     edges_state[key] = el
+                    if len(edges_state) > limits.max_edges:
+                        fail(f"stream:{lineno}: peak edge count {len(edges_state)} exceeds limit {limits.max_edges}")
                 else:
                     if key not in edges_state:
                         fail(f"stream:{lineno}: deletion of nonexistent edge {key}")
@@ -889,6 +956,11 @@ def register_existing_graph_dataset(
                 peak_edges = max(peak_edges, len(edges_state))
                 s_elbls.add(el)
         s_sha = s_hash.hexdigest()
+        edges_state.clear()
+        if any(x < 0 for x in s_elbls):
+            s_viols.append("STREAM_EDGE_LABEL_NEGATIVE")
+        if any(x > MAX_NATIVE_COUNT for x in s_elbls):
+            s_viols.append("STREAM_EDGE_LABEL_RESERVED_OR_EXCEEDS_UINT32")
 
     q_sha = None
     q_bytes = 0
@@ -897,60 +969,56 @@ def register_existing_graph_dataset(
     q_vlbls: set[int] = set()
     q_elbls: set[int] = set()
     lam = None
+    q_edge_pairs: list[tuple[int, int]] = []
     if query_graph is not None:
         query_graph = query_graph.resolve()
         pre_admit_input_file(query_graph, limits)
-        q_sha, q_bytes, q_verts, q_vlbls, q_elbls, q_viols, _ = _stream_parse_graph_file(
-            query_graph, "Q", limits.max_query_vertices, limits.max_edges, preserve_numeric_codes
+        q_sha, q_bytes, q_verts, q_vlbls, q_elbls, q_viols, _, q_es = _stream_parse_graph_file(
+            query_graph, "Q", limits.max_query_vertices, limits.max_edges, limits, return_edge_state=True,
         )
         if len(q_verts) < 2:
             fail("Query graph must have at least two vertices")
         if edge_connectivity_fn is not None:
-            q_edge_pairs: list[tuple[int, int]] = []
-            with query_graph.open("r", encoding="utf-8-sig") as f:
-                for line in f:
-                    s = line.strip()
-                    if not s or s.startswith("#") or s == "c" or s.startswith("c "):
-                        continue
-                    toks = s.split()
-                    if toks[0] == "e":
-                        q_edge_pairs.append((int(toks[1]), int(toks[2])))
+            q_edge_pairs = list(q_es.keys())
             lam = edge_connectivity_fn(sorted(q_verts.keys()), q_edge_pairs)
             if lam == 0:
                 fail("Query graph must be connected")
             if k is not None and not (0 <= k < lam):
                 fail(f"D-R threshold rejected: require 0 <= k < lambda(Q)={lam}, got k={k}")
+        q_es.clear()
 
-    all_viols = d_viols + q_viols
+    all_viols = d_viols + s_viols + q_viols
     if native_strict and all_viols:
         fail(f"Native strict registration rejected non-native dataset: {all_viols}")
 
     all_e_lbls = d_elbls | s_elbls
     ds_id = dataset_id or data_graph.stem
-    codec = DatasetCodec.build_from_data_and_stream(
-        ds_id,
-        d_verts.keys(),
-        {("int", x) for x in d_vlbls},
-        {("int", x) for x in all_e_lbls},
-        preserve_numeric=preserve_numeric_codes,
-    )
+    # Validate all Q labels also fit uint32 range before building identity codec!
+    for sname, qset in (("query vertex", q_vlbls), ("query edge", q_elbls)):
+        for x in sorted(qset):
+            if x < 0 or x > MAX_NATIVE_COUNT:
+                fail(f"Raw by-reference registration rejects invalid {sname} label {x}")
+
+    codec = DatasetCodec.build_raw_identity(ds_id, d_verts.keys(), d_vlbls, all_e_lbls)
     _, _, q_ext = codec.resolve_query_labels(
         {("int", x) for x in q_vlbls},
         {("int", x) for x in q_elbls},
     )
 
-    output_dir = output_dir.resolve()
-    output_dir.mkdir(parents=True, exist_ok=True)
-    codec_file = output_dir / "codec.json"
-    codec_sha = codec.write_exclusive_new_or_verify(codec_file)
+    q_id_map = IdMap.from_external_ids(q_verts.keys(), raw_identity=True) if query_graph is not None else None
+    codec_bytes = (json.dumps(codec.to_dict(), ensure_ascii=False, sort_keys=True, indent=2, allow_nan=False) + "\n").encode("utf-8")
+    if len(codec_bytes) > limits.max_metadata_bytes:
+        fail(f"Codec size {len(codec_bytes)} exceeds max_metadata_bytes={limits.max_metadata_bytes}")
+    codec_sha = sha256_hex(codec_bytes)
 
     manifest: dict[str, Any] = {
         "manifest_schema": "rf40-dataset-manifest-v1",
         "storage_mode": "registered_native_dataset",
         "dataset_id": ds_id,
-        "preserve_numeric_codes": preserve_numeric_codes,
+        "preserve_numeric_codes": True,
         "codec_version": codec.codec_version,
         "codec_sha256": codec_sha,
+        "codec_logical_sha256": codec.compute_sha256(),
         "codec_path": "codec.json",
         "data_graph_path": str(data_graph),
         "stream_path": str(stream_path) if stream_path else None,
@@ -975,6 +1043,7 @@ def register_existing_graph_dataset(
             "query_vertices": len(q_verts) if query_graph else None,
             "lambda_q": lam,
         },
+        "query_vertex_mapping": q_id_map.to_compact_json() if q_id_map is not None else None,
         "query_label_extensions": {
             "vertex": label_table_to_compact_json(q_ext["vertex"]) if q_ext["vertex"] else None,
             "edge": label_table_to_compact_json(q_ext["edge"]) if q_ext["edge"] else None,
@@ -985,17 +1054,34 @@ def register_existing_graph_dataset(
         },
     }
     manifest_bytes = (json.dumps(manifest, ensure_ascii=False, sort_keys=True, indent=2, allow_nan=False) + "\n").encode("utf-8")
-    manifest_path = output_dir / "manifest.json"
-    if os.path.lexists(manifest_path):
-        fail(f"Output manifest already exists; refusing overwrite: {manifest_path}")
-    write_bytes_hashed(manifest_path, manifest_bytes)
+    if len(manifest_bytes) > limits.max_metadata_bytes:
+        fail(f"Manifest size {len(manifest_bytes)} exceeds max_metadata_bytes={limits.max_metadata_bytes}")
+
+    # Atomic staged publication inside output_dir (codec.json + .rf40-managed first, manifest.json LAST)
+    output_dir.mkdir(parents=True, exist_ok=True)
+    tmp_codec = output_dir / f".rf40-tmp-{os.getpid()}-codec.json"
+    tmp_managed = output_dir / f".rf40-tmp-{os.getpid()}-managed"
+    tmp_manifest = output_dir / f".rf40-tmp-{os.getpid()}-manifest.json"
+    try:
+        write_bytes_hashed(tmp_codec, codec_bytes)
+        write_bytes_hashed(tmp_managed, b'{"schema":"rf40-managed-v1","kind":"registered_native_dataset"}\n')
+        write_bytes_hashed(tmp_manifest, manifest_bytes)
+        tmp_codec.replace(output_dir / "codec.json")
+        tmp_managed.replace(output_dir / ".rf40-managed")
+        tmp_manifest.replace(output_dir / "manifest.json")
+    except Exception:
+        for p in (tmp_codec, tmp_managed, tmp_manifest):
+            if os.path.lexists(p):
+                p.unlink()
+        raise
+
     return {
         "mode": "register-dataset",
         "dataset_id": ds_id,
         "output_directory": str(output_dir),
-        "codec_path": str(codec_file),
-        "manifest_path": str(manifest_path),
-        "preserve_numeric_codes": preserve_numeric_codes,
+        "codec_path": str(output_dir / "codec.json"),
+        "manifest_path": str(output_dir / "manifest.json"),
+        "preserve_numeric_codes": True,
         "sha256": manifest["file_sha256"],
         "counts": manifest["counts"],
         "native_profile": manifest["native_profile"],
