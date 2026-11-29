@@ -1349,7 +1349,9 @@ int run_workload_with_options(
                     outcome.has_label = true;
                     outcome.label = upd.label;
 
-                    if (fault_present) apply_fault_hooks(outcome.fault_tag);
+                    if (fault_present || !opts.test_fault_tag.empty()) {
+                        apply_fault_hooks(outcome.fault_tag);
+                    }
 
                     outcome.step_res = execute_update(upd, step_idx);
                     outcome.has_step_res = true;

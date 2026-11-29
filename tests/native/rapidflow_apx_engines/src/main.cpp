@@ -171,6 +171,8 @@ int main(int argc, char* argv[]) {
     bool seen_max_updates = false;
 
     bool repeated_recovery_flag = false;
+    bool seen_explicit_profile = false;
+    bool repeated_profile_flag = false;
     for (int i = 1; i < argc; ++i) {
         std::string arg = argv[i];
         if (arg == "--test-empty-frontier") {
@@ -298,6 +300,7 @@ int main(int argc, char* argv[]) {
         } else if (arg == "--max-input-bytes" || arg == "--max-line-bytes" || arg == "--max-metadata-bytes" ||
                    arg == "--max-vertices" || arg == "--max-edges" || arg == "--max-query-vertices" ||
                    arg == "--max-updates") {
+            opts.explicit_resource_limits = true;
             if (i + 1 >= argc) {
                 std::cerr << "Error: Missing value for " << arg << "\n";
                 return static_cast<int>(ExitCode::CLI_ARG_ERROR);
@@ -422,6 +425,8 @@ int main(int argc, char* argv[]) {
             }
             opts.wall_timeout_seconds = val;
         } else if (arg == "--profile") {
+            repeated_profile_flag |= seen_explicit_profile;
+            seen_explicit_profile = true;
             opts.profiling_enabled = true;
             opts.profile_flag_seen = true;
         } else if (arg == "--profile-output") {
@@ -459,8 +464,9 @@ int main(int argc, char* argv[]) {
         if (!opts.test_fault_tag.empty() && (opts.input_mode != InputMode::RAW_TEXT || opts.validate_only)) {
             throw NativeCliConflictException("Test fault requires raw matching input");
         }
-        if (opts.input_mode != InputMode::LEGACY_JSON && repeated_recovery_flag) {
-            throw NativeCliConflictException("Duplicate --continue-on-error argument");
+        if (opts.input_mode != InputMode::LEGACY_JSON && (repeated_recovery_flag || repeated_profile_flag)) {
+            throw NativeCliConflictException(repeated_recovery_flag
+                ? "Duplicate --continue-on-error argument" : "Duplicate --profile argument");
         }
     } catch (const NativeCliConflictException& ex) {
         std::cerr << "Error: " << ex.what() << "\n";

@@ -103,6 +103,9 @@ def run_negatives(binary, directory):
     args = raw_args(root, original)
     original_files = {p.name: p.read_bytes() for p in root.iterdir()}
     check("duplicate_cli", args + ["--k", "0"], 1, "CLI_ARG_ERROR", "Duplicate")
+    check("duplicate_profile", args + ["--profile", "--profile"], 1, "CLI_ARG_ERROR", "Duplicate --profile")
+    check("duplicate_recovery", args + ["--continue-on-error", "--continue-on-error"],
+          1, "CLI_ARG_ERROR", "Duplicate --continue-on-error")
     check("missing_component", args[:4], 1, "CLI_ARG_ERROR", "requires all")
     check("input_conflict", args + ["--workload", "x"], 1, "CLI_ARG_ERROR", "cannot be combined")
     check("negative_cli_k", args[:-1] + ["-1"], 1, "CLI_ARG_ERROR", "Invalid --k")

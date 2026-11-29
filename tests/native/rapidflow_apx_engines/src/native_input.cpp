@@ -1123,12 +1123,7 @@ InputMode resolve_and_validate_input_mode(const HarnessOptions& opts) {
     const bool has_any_raw = has_d || has_q || has_u || opts.cli_k_set;
 
     if (has_wl) {
-        const NativeResourceLimits defaults;
-        const auto& limits = opts.resource_limits;
-        if (limits.max_input_bytes != defaults.max_input_bytes || limits.max_line_bytes != defaults.max_line_bytes
-            || limits.max_metadata_bytes != defaults.max_metadata_bytes || limits.max_vertices != defaults.max_vertices
-            || limits.max_edges != defaults.max_edges || limits.max_updates != defaults.max_updates
-            || limits.max_query_vertices != defaults.max_query_vertices) {
+        if (opts.explicit_resource_limits) {
             throw NativeCliConflictException("Graph admission flags require a Graph input mode");
         }
         if (has_man || has_any_raw) {

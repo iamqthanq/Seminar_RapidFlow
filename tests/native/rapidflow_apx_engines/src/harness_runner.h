@@ -97,6 +97,7 @@ struct HarnessOptions {
     size_t test_fault_step{0};
     std::string test_fault_tag{};
     NativeResourceLimits resource_limits{};
+    bool explicit_resource_limits{false};
 
     std::string output_path{};
     bool cli_max_work_set{false};
