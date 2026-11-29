@@ -34,6 +34,10 @@ Two raw and two RF40-registered NewSP NetFlow attempts used the documented query
 
 The 27 paired input measurements used full output and matched order/configuration on 8, 10k and 100k vertices. The tested active component and two update steps were identical across formats. The graphs exercised ingestion and initialization. The table in the external evidence reports parser, initialization, search loop, reporting, outer wall and peak RSS separately. Native parser timing includes I/O, hashing and validation.
 
+## Repository regression
+
+The first full discovery reported 908 tests with 20 failures, eight errors and 31 skips. Its raw log stays in the evidence package. Targeted reruns passed the APX04 input tests (178), audit (33), comparator (9), clean-tree provenance (1), and P4a with its hash-verified historical artifacts (73). The P4b preregistration default-path probe reported `BINARY_HASH_MISMATCH` with both the rebuilt integration base and the RF42 binary. Dry-run inspection passed when given the hash-matching historical binary by explicit path and recorded zero launches. Historical archive/binary-dependent skips are itemized in the evidence. No approved benchmark session was opened.
+
 ## Reproduction
 
 Use the candidate and baseline builds from the same Ubuntu host and record the inputs and digests from the evidence. Run these commands from the repository root with explicit binary paths and fresh evidence directories.
