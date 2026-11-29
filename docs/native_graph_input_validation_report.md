@@ -1,0 +1,53 @@
+# RF42 native Graph validation
+
+Issue #42 adds a text and RF40 ingestion path to the existing native harness. The implementation leaves the production M1/M2 source, upstream RapidFlow, frozen protocols, and historical fixtures unchanged. The Graph path parses directly into compact native structures. Both formats use the existing authoritative graph, query plan, transaction flow, tuple sink, and reporting implementation.
+
+## Reviewed candidate
+
+- Candidate source `bd38bf4e1e95ce689d4af02dd5aeb043351f817b`
+- Integration baseline `592f76b72b54b55b1336eee9b0e3744579c89331`
+- Upstream `2ea4f4c35bcee95940a5e6c17a74a2a111afc2c1`
+- Candidate Release executable SHA-256 `75b39142ab8a315c33f4aa2f75e5886a308a53e9ee337d5d445d397ed516f068`
+- Independently rebuilt baseline Release executable SHA-256 `18777b6952baa4d6e920c048f44b7151d0a17725a43fa67b8221c85d36d5ece2`
+- External evidence `~/Desktop/RapidFlow_RF42_Evidence_20261129_124432_E0fM/`
+
+## Correctness and evidence
+
+| Cohort | Workloads | M1/M2 differential rows |
+|---|---:|---:|
+| Hand/adversarial | 25 | 50 |
+| DSTAR-02 corpus | 840 | 1,680 |
+| Locked streams | 56 | 112 |
+| DSTAR-03 pilot | 65 | 130 |
+| K3,3 and query-only label witnesses | 4 | 8 |
+| Total | 990 | 1,980 |
+
+All rows passed. 1,976 valid engine/workload rows and 4,136 steps were checked against independent M0. The two hand-negative cases per engine exercised raw expected rejection and were ineligible for managed conversion. The comparison checks every ordered external tuple, update identity, graph state, commit and error status, and reconstructs the active set. In 1,940 equivalent-order rows, step counters were also compared exactly. The baseline/candidate JSON check allows variation in recorded timing and peak-memory values.
+
+The explicit order witness covers eight cap settings and four order choices. Equivalent encounter order reproduces the legacy counters and work-cap behavior. Reversing data declaration order changed partial counters at five capped settings. Both orders returned the same tuple sets on completion. Outer tuple collection order can vary with traversal. Tuple coordinates remain in ascending external query-ID order.
+
+Standalone native suites ran the measurement seam, resource witness, JSON string tests, and existing engine, neighbor and residual modes. The managed-path controls additionally compared optional NLF and neighbor configurations with JSON, and verified component hashes, exact raw identity, alias rejection, fault rollback, recovery and incomplete publication. The concurrent replacement control confirmed that a run accepted only the expected G bytes. All attempted controls and retries remain in the external package.
+
+## NetFlow and limits
+
+Two raw and two RF40-registered NewSP NetFlow attempts used the documented query `Nquery150_6/Q_0` at `k=0`. All four passed text and stream validation. Both managed attempts passed codec validation. All four returned `RESOURCE_LIMIT_ERROR` during authoritative graph initialization at 512 MiB address space and a 60 s timeout. Query plan construction and matching were not reached. Peak RSS and elapsed times appear in the evidence. This result limits the freeze recommendation to workloads within the tested resource envelope.
+
+The 27 paired input measurements used full output and matched order/configuration on 8, 10k and 100k vertices. The tested active component and two update steps were identical across formats. The graphs exercised ingestion and initialization. The table in the external evidence reports parser, initialization, search loop, reporting, outer wall and peak RSS separately. Native parser timing includes I/O, hashing and validation.
+
+## Reproduction
+
+Use the candidate and baseline builds from the same Ubuntu host and record the inputs and digests from the evidence. Run these commands from the repository root with explicit binary paths and fresh evidence directories.
+
+```sh
+python3 -B scripts/verify_native_graph_input.py \
+  --base /path/to/base/rapidflow_apx_native \
+  --current /path/to/candidate/rapidflow_apx_native \
+  --evidence /tmp/rf42-differential
+
+python3 -B scripts/verify_native_graph_controls.py \
+  --base /path/to/base/rapidflow_apx_native \
+  --current /path/to/candidate/rapidflow_apx_native \
+  --evidence /tmp/rf42-controls --measure
+```
+
+Draft PR #43 targets `QuangThang`. Bare M2 V2 is a freeze recommendation for independent review. Bare M2 V1 and the production matching algorithm remain pinned. The reviewer and manager retain the decisions on V2 acceptance and any future E2 scope.
