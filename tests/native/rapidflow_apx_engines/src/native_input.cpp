@@ -713,6 +713,14 @@ struct DecodedIdMap {
         throw std::invalid_argument(ctx + ": unsupported id_mapping kind '" + k + "'");
     }
 
+    bool is_dense_identity() const {
+        if (kind == Kind::IDENTITY) return true;
+        for (size_t i = 0; i < ids.size(); ++i) {
+            if (ids[i] != static_cast<int64_t>(i)) return false;
+        }
+        return true;
+    }
+
     bool resolve_text_id(int64_t text_id, int64_t& out_external_id, bool require_exact_identity) const {
         if (kind == Kind::IDENTITY) {
             if (text_id < 0 || static_cast<uint64_t>(text_id) >= count) return false;
@@ -1513,11 +1521,13 @@ CommonWorkloadInput load_manifest_workload(const HarnessOptions& opts) {
     if (cdoc.contains("numeric_prefix_preserved") && !cdoc["numeric_prefix_preserved"].is_bool()) {
         throw std::invalid_argument("codec.json: numeric_prefix_preserved must be boolean");
     }
-    if (m_cver > 1) {
-        if (!cdoc.contains("parent_codec_sha256") || !cdoc["parent_codec_sha256"].is_string() ||
-            !is_lower_hex64(cdoc["parent_codec_sha256"].as_string())) {
-            throw std::invalid_argument("codec.json: codec_version > 1 requires valid parent_codec_sha256");
-        }
+    const bool has_parent = cdoc.contains("parent_codec_sha256") && !cdoc["parent_codec_sha256"].is_null();
+    if (m_cver > 1 && !has_parent) {
+        throw std::invalid_argument("codec.json: codec_version > 1 requires parent_codec_sha256");
+    }
+    if (has_parent && (!cdoc["parent_codec_sha256"].is_string()
+                       || !is_lower_hex64(cdoc["parent_codec_sha256"].as_string()))) {
+        throw std::invalid_argument("codec.json: invalid parent_codec_sha256");
     }
 
     if (is_registered) {
@@ -1549,6 +1559,11 @@ CommonWorkloadInput load_manifest_workload(const HarnessOptions& opts) {
         const auto& qext = man["query_label_extensions"];
         if (!qext.is_object()) {
             throw std::invalid_argument("manifest.json: query_label_extensions must be a JSON object");
+        }
+        for (const auto& entry : qext.obj) {
+            if (entry.first != "vertex" && entry.first != "edge") {
+                throw std::invalid_argument("manifest.json: unknown query label extension namespace " + entry.first);
+            }
         }
         if (qext.contains("vertex") && !qext["vertex"].is_null()) {
             parse_compact_label_table(qext["vertex"], "query_label_extensions.vertex", is_registered, q_v_map, q_used_v);
@@ -1845,9 +1860,13 @@ CommonWorkloadInput load_manifest_workload(const HarnessOptions& opts) {
             throw std::invalid_argument("Registered manifest requires native_profile");
         }
         const auto& profile = man["native_profile"];
+        const bool expected_compatible = d_map.is_dense_identity() && (!has_man_query || q_map.is_dense_identity());
         if (!profile.contains("native_profile_compatible") || !profile["native_profile_compatible"].is_bool()
             || !profile.contains("violations") || !profile["violations"].is_array()
-            || profile["native_profile_compatible"].as_bool() != profile["violations"].arr.empty()) {
+            || profile["native_profile_compatible"].as_bool() != expected_compatible
+            || expected_compatible != profile["violations"].arr.empty()
+            || std::any_of(profile["violations"].arr.begin(), profile["violations"].arr.end(),
+                           [](const json::Value& violation) { return !violation.is_string(); })) {
             throw std::invalid_argument("Invalid registered native_profile metadata");
         }
     }

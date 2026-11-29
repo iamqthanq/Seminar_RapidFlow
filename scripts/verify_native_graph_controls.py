@@ -279,6 +279,8 @@ def run_registered(binary, directory):
         query_vertex_mapping={"kind": "explicit_list", "external_ids": [20, 10]}), "identity")
     check("registered_missing_count", lambda m: m["counts"].pop("stream_updates"), "count")
     check("registered_false_count", lambda m: m["counts"].update(stream_updates=0), "disagrees")
+    check("registered_false_profile", lambda m: m.update(
+        native_profile={"native_profile_compatible": True, "violations": []}), "native_profile")
 
     partial = directory / "registered_partial"
     rc, _, _ = run_attempt(directory, "register_partial", [
