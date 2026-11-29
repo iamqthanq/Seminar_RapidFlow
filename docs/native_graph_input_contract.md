@@ -1,4 +1,4 @@
-# RapidFlow-APX native graph input
+# RapidFlow-APX native graph input v1
 
 This interface belongs to IF-3 / Issue #42. Build from the repository root with the pinned RapidFlow checkout available at `baselines/rapidflow/source`.
 
@@ -27,7 +27,7 @@ A static graph uses `v ID LABEL` and `e U V LABEL`. An edge must follow its endp
 
 Raw IDs and labels are signed decimal int64, including sparse/negative IDs and numeric labels. Integers are checked to the end of the token. Invalid records, duplicate vertex IDs or static undirected edges, static self-loops, and undeclared static edge endpoints are rejected. Stream order and endpoint orientation are retained. In raw matching, semantic update failures are reported per step. Managed intake checks the full stream before execution, including deletion labels and peak edge count. Raw `--validate-only` uses the same full-stream validation.
 
-Managed text uses numeric codes. The loader maps encoded text IDs to external IDs before interning them. `identity` and `explicit_list` encode dense ID spaces. Registered `raw_identity_sparse` uses the actual text IDs as external IDs. Registered ID mappings must preserve each individual ID. Label codes go through namespace-specific lookup and then the typed codec. Integer `0` and string `"0"` are distinct. Unicode is kept without normalization. Query extensions may use unused numeric codes below the maximum base code. They cannot shadow codes or typed values, or supply G/S labels.
+Managed label codes are nonnegative and at most `UINT32_MAX - 2`. Typed external labels decoded from a codec may still be negative integers. Registered text using out-of-profile numeric labels requires the explicit Graph mode. The loader maps encoded text IDs to external IDs before interning them. `identity` and `explicit_list` encode dense ID spaces. Registered `raw_identity_sparse` uses the actual text IDs as external IDs. Registered ID mappings must preserve each individual ID. Label codes go through namespace-specific lookup and then the typed codec. Integer `0` and string `"0"` are distinct. Unicode is kept without normalization. Query extensions may use unused numeric codes below the maximum base code. They cannot shadow codes or typed values, or supply G/S labels.
 
 ## Shared execution and order
 

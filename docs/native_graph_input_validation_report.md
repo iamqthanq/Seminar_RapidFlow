@@ -1,13 +1,13 @@
 # RF42 native Graph validation
 
-Issue #42 adds a text and RF40 ingestion path to the existing native harness. The implementation leaves the production M1/M2 source, upstream RapidFlow, frozen protocols, and historical fixtures unchanged. The Graph path parses directly into compact native structures. Both formats use the existing authoritative graph, query plan, transaction flow, tuple sink, and reporting implementation.
+Issue #42 adds a text and RF40 ingestion path to the existing native harness. The implementation leaves the production M1/M2 source, upstream RapidFlow, frozen protocols, and historical fixtures unchanged. The Graph path parses directly into compact native structures. The v1 contract and CLI are in [native_graph_input_contract.md](native_graph_input_contract.md). Both formats use the existing authoritative graph, query plan, transaction flow, tuple sink, and reporting implementation.
 
 ## Reviewed candidate
 
-- Candidate source `bd38bf4e1e95ce689d4af02dd5aeb043351f817b`
+- Candidate source `bd29ef44f112016a032a1425ccde28e6299cb70e`
 - Integration baseline `592f76b72b54b55b1336eee9b0e3744579c89331`
 - Upstream `2ea4f4c35bcee95940a5e6c17a74a2a111afc2c1`
-- Candidate Release executable SHA-256 `75b39142ab8a315c33f4aa2f75e5886a308a53e9ee337d5d445d397ed516f068`
+- Candidate Release executable SHA-256 `5743ed3f27ec1ed9ed3ca70d23cacbd3a9fb7779ae0a3920e76b08cf6a0d55fd`
 - Independently rebuilt baseline Release executable SHA-256 `18777b6952baa4d6e920c048f44b7151d0a17725a43fa67b8221c85d36d5ece2`
 - External evidence `~/Desktop/RapidFlow_RF42_Evidence_20261129_124432_E0fM/`
 
