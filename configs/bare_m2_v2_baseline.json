@@ -1,0 +1,74 @@
+{
+  "schema_version": "1.0.0",
+  "baseline_id": "bare-m2-v2",
+  "record_role": "reproducibility_only",
+  "source": {
+    "repository": "https://github.com/iamqthanq/Seminar_RapidFlow",
+    "commit": "4b3f09545b8475b74c1ea145fa85c05313a1e36c",
+    "tree": "441c76110a2f2ecc7b5ea47f08428146d82fb969",
+    "upstream_commit": "2ea4f4c35bcee95940a5e6c17a74a2a111afc2c1"
+  },
+  "historical_v1": {
+    "commit": "08062cb51351bf2af4e5235cea255015ab7fe2e4",
+    "local_tag": "baseline-bare-m2-p4b"
+  },
+  "rf44": {
+    "accepted_pr": 45,
+    "reviewed_commit": "71d0d0b7634035712f6e6ee8794e0e92db12ede9",
+    "tested_production_commit": "01d2064a8577bc82ca8e05a1af5d3cb070edac42",
+    "archived_binary_sha256": "dfee0b8fdfa89c00860a9f02c8db040b5db983d57af782caa083515bbb6bd844"
+  },
+  "tested_artifact": {
+    "evidence_relative_path": "artifacts/rapidflow_apx_native",
+    "sha256": "af668e4ef065cdda7921a01bf438421cbd36d7fb4d5fbe10b61c3a576db40223",
+    "bytes": 1326312,
+    "build": {
+      "source_dir": "tests/native/rapidflow_apx_engines",
+      "target": "rapidflow_apx_native",
+      "type": "Release",
+      "jobs": 2,
+      "compiler": "GNU C++ 13.3.0 (Ubuntu 13.3.0-6ubuntu2~24.04.1)",
+      "cmake": "3.28.3",
+      "platform": "Linux x86_64",
+      "compile_flags": "-O3 -DNDEBUG -std=gnu++17 -O3 -Wall -Wextra",
+      "compile_definitions": ["APX_TEST_ACCESS=1"]
+    }
+  },
+  "runtime": {
+    "engine": "m2",
+    "nlf_mode": "none",
+    "neighbor_mode": "legacy",
+    "resource_policies": ["bounded", "full"],
+    "default_resource_policy": "bounded",
+    "resource_envelope": "record_requested_and_effective_per_execution",
+    "input_modes": ["legacy_json", "raw_graph", "managed_graph", "registered_gs_with_explicit_q_and_k"],
+    "graph_ordering_policies": ["input", "canonical"],
+    "legacy_ordering": "input",
+    "execution_purposes": ["correctness", "performance", "diagnostic"],
+    "performance_profiling": "PROFILE_OFF",
+    "output": "complete_entered_and_exited_ordered_external_tuples"
+  },
+  "contracts": [
+    "docs/dstar_problem_contract_v1.md",
+    "docs/dstar02_engine_contract.md",
+    "docs/rapidflow_apx_contract.md",
+    "docs/data_storage_contract.md",
+    "docs/native_graph_input_contract.md",
+    "docs/resource_policy_contract.md",
+    "docs/bare_m2_v2_freeze_contract.md"
+  ],
+  "evidence": {
+    "validation_report": "docs/bare_m2_v2_freeze_validation.md",
+    "local_review_package_name": "RapidFlow_RF46_Evidence_20261201_001423_0Cbf",
+    "build_provenance": "04_build_provenance.json",
+    "verification_ledgers": [
+      "05_bare_configuration_verification.csv",
+      "06_rf44_binary_parity.csv",
+      "07_independent_m0_verification.csv",
+      "08_resource_policy_and_purpose_parity.csv"
+    ],
+    "checksum_manifest": "SHA256SUMS"
+  },
+  "acceptance_state": "PENDING_MANAGER_ACCEPTANCE",
+  "e2_implementation_authorized": false
+}
