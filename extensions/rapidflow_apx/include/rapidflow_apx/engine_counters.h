@@ -5,6 +5,7 @@
 #include <string>
 #include <stdexcept>
 #include <limits>
+#include <optional>
 
 namespace rapidflow_apx {
 
@@ -38,85 +39,115 @@ public:
     explicit FaultInjectedException(const std::string& msg) : EngineException(msg) {}
 };
 
+// Diagnostic counters saturate only at their representation boundary. Reporting
+// distinguishes an exact UINT64_MAX from a value beyond that boundary.
+class DiagnosticCounter {
+public:
+    DiagnosticCounter(uint64_t value = 0) noexcept : value_(value) {}
+    operator uint64_t() const noexcept { return value_; }
+    bool overflowed() const noexcept { return overflowed_; }
+
+    void operator+=(DiagnosticCounter other) noexcept {
+        if (other.overflowed_ || other.value_ > std::numeric_limits<uint64_t>::max() - value_) {
+            value_ = std::numeric_limits<uint64_t>::max();
+            overflowed_ = true;
+        } else {
+            value_ += other.value_;
+        }
+    }
+
+    void operator++() noexcept { *this += 1; }
+    void operator++(int) noexcept { ++*this; }
+
+    DiagnosticCounter delta_from(DiagnosticCounter before) const noexcept {
+        // A cumulative snapshot that overflowed no longer carries an exact delta.
+        if (overflowed_ || before.overflowed_) return *this;
+        return value_ - before.value_;
+    }
+
+private:
+    uint64_t value_;
+    bool overflowed_{false};
+};
+
 struct EngineCounters {
     // Common event search counters
-    uint64_t anchors_started{0};
-    uint64_t dfs_states{0};
-    uint64_t candidate_evaluations{0};
-    uint64_t candidate_extensions{0};
-    uint64_t edge_lookups{0};
-    uint64_t vertex_label_checks{0};
+    DiagnosticCounter anchors_started{};
+    DiagnosticCounter dfs_states{};
+    DiagnosticCounter candidate_evaluations{};
+    DiagnosticCounter candidate_extensions{};
+    DiagnosticCounter edge_lookups{};
+    DiagnosticCounter vertex_label_checks{};
 
     // Emission counters
-    uint64_t raw_emissions{0};
-    uint64_t unique_emissions{0};
-    uint64_t committed_emissions{0};
-    uint64_t discarded_emissions{0};
+    DiagnosticCounter raw_emissions{};
+    DiagnosticCounter unique_emissions{};
+    DiagnosticCounter committed_emissions{};
+    DiagnosticCounter discarded_emissions{};
 
     // M1-specific counters
-    uint64_t variants_started{0};
-    uint64_t raw_exact_results{0};
-    uint64_t missing_set_rejections{0};
+    DiagnosticCounter variants_started{};
+    DiagnosticCounter raw_exact_results{};
+    DiagnosticCounter missing_set_rejections{};
 
     // M2-specific counters
-    uint64_t edge_decisions{0};
-    uint64_t missing_branches{0};
-    uint64_t commitment_checks{0};
-    uint64_t commitment_rejections{0};
+    DiagnosticCounter edge_decisions{};
+    DiagnosticCounter missing_branches{};
+    DiagnosticCounter commitment_checks{};
+    DiagnosticCounter commitment_rejections{};
 
     // NLF-specific counters (P4b-1A)
-    uint64_t nlf_static_checks{0};
-    uint64_t nlf_static_pruned{0};
-    uint64_t nlf_signature_lookups{0};
-    uint64_t nlf_anchor_checks{0};
-    uint64_t nlf_anchor_pruned{0};
-    uint64_t nlf_index_cell_updates{0};
-    uint64_t nlf_index_rollback_cells{0};
-    uint64_t nlf_index_initialization_cells{0};
+    DiagnosticCounter nlf_static_checks{};
+    DiagnosticCounter nlf_static_pruned{};
+    DiagnosticCounter nlf_signature_lookups{};
+    DiagnosticCounter nlf_anchor_checks{};
+    DiagnosticCounter nlf_anchor_pruned{};
+    DiagnosticCounter nlf_index_cell_updates{};
+    DiagnosticCounter nlf_index_rollback_cells{};
+    DiagnosticCounter nlf_index_initialization_cells{};
 
     // DFS-local residual NLF operations and actual frequency reads.
-    uint64_t nlf_residual_checks{0};
-    uint64_t nlf_residual_pruned{0};
-    uint64_t nlf_residual_anchor_checks{0};
-    uint64_t nlf_residual_anchor_pruned{0};
-    uint64_t nlf_residual_signature_lookups{0};
-    uint64_t nlf_residual_missing_commits{0};
-    uint64_t nlf_residual_missing_undos{0};
+    DiagnosticCounter nlf_residual_checks{};
+    DiagnosticCounter nlf_residual_pruned{};
+    DiagnosticCounter nlf_residual_anchor_checks{};
+    DiagnosticCounter nlf_residual_anchor_pruned{};
+    DiagnosticCounter nlf_residual_signature_lookups{};
+    DiagnosticCounter nlf_residual_missing_commits{};
+    DiagnosticCounter nlf_residual_missing_undos{};
 
     // Successful M2 reusable retrievals, classified by observed capacity change.
-    uint64_t neighbor_buffer_retrieval_calls{0};
-    uint64_t neighbor_buffer_growth_calls{0};
-    uint64_t neighbor_buffer_no_growth_calls{0};
+    DiagnosticCounter neighbor_buffer_retrieval_calls{};
+    DiagnosticCounter neighbor_buffer_growth_calls{};
+    DiagnosticCounter neighbor_buffer_no_growth_calls{};
 
     // MERGE mode retrieval diagnostics (P4b-2B)
-    uint64_t neighbor_merge_retrieval_calls{0};
-    uint64_t neighbor_merge_linear_calls{0};
-    uint64_t neighbor_merge_fast_path_calls{0};
-    uint64_t neighbor_merge_fallback_calls{0};
+    DiagnosticCounter neighbor_merge_retrieval_calls{};
+    DiagnosticCounter neighbor_merge_linear_calls{};
+    DiagnosticCounter neighbor_merge_fast_path_calls{};
+    DiagnosticCounter neighbor_merge_fallback_calls{};
 
     // Work limit
-    uint64_t work_units{0};
-    uint64_t max_work{500000};
+    DiagnosticCounter work_units{};
+    std::optional<uint64_t> max_work{500000};
 
-    inline void check_work_budget() const {
-        if (max_work == 0 || work_units > max_work) {
+    void check_work_budget() const {
+        if (max_work && (*max_work == 0 || work_units > *max_work)) {
             throw WorkBudgetExceededException(
-                "Work budget exceeded: " + std::to_string(work_units) + " > " + std::to_string(max_work)
+                "Work budget exceeded: " + std::to_string(work_units) + " > " + std::to_string(*max_work)
             );
         }
     }
 
-    inline void charge_work(uint64_t units = 1) {
+    void charge_work(uint64_t units = 1) {
         if (units > std::numeric_limits<uint64_t>::max() - work_units) {
             throw WorkBudgetExceededException("Work counter overflow");
         }
-        if (work_units + units > max_work) {
-            work_units += units;
+        work_units += units;
+        if (max_work && work_units > *max_work) {
             throw WorkBudgetExceededException(
-                "Work budget exceeded: " + std::to_string(work_units) + " > " + std::to_string(max_work)
+                "Work budget exceeded: " + std::to_string(work_units) + " > " + std::to_string(*max_work)
             );
         }
-        work_units += units;
     }
 
     void reset_step() noexcept {

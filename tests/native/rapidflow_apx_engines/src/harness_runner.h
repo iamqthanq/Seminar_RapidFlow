@@ -3,6 +3,7 @@
 
 #include <cstdint>
 #include <limits>
+#include <optional>
 #include <string>
 
 #include "rapidflow_apx/m2_event_engine.h"
@@ -41,6 +42,8 @@ enum class OrderingPolicy {
     INPUT,
     CANONICAL
 };
+
+enum class ResourcePolicy { BOUNDED, FULL };
 
 struct NativeResourceLimits {
     uint64_t max_input_bytes{512ULL * 1024ULL * 1024ULL};
@@ -98,6 +101,17 @@ struct HarnessOptions {
     std::string test_fault_tag{};
     NativeResourceLimits resource_limits{};
     bool explicit_resource_limits{false};
+    bool max_input_bytes_set{false};
+    bool max_line_bytes_set{false};
+    bool max_metadata_bytes_set{false};
+    bool max_updates_set{false};
+
+    ResourcePolicy resource_policy{ResourcePolicy::BOUNDED};
+    bool memory_limit_set{false};
+    std::optional<uint64_t> memory_limit_mib{};
+    bool wall_timeout_set{false};
+    std::optional<uint64_t> wall_timeout_seconds{};
+    bool cli_work_unlimited{false};
 
     std::string output_path{};
     bool cli_max_work_set{false};
@@ -108,7 +122,6 @@ struct HarnessOptions {
     std::string profile_output_path{};
     ExecutionPurpose execution_purpose{ExecutionPurpose::CORRECTNESS};
     bool explicit_execution_purpose{false};
-    uint64_t wall_timeout_seconds{30};
     bool apply_process_limits{true};
 };
 

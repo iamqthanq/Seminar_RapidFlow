@@ -6,6 +6,7 @@
 #include <set>
 #include <stdexcept>
 #include "rapidflow_apx/typed_codec.h"
+#include "rapidflow_apx/engine_counters.h"
 
 namespace rapidflow_apx {
 
@@ -36,10 +37,10 @@ public:
     void abort_step();
 
     // Counters
-    uint64_t raw_emissions() const noexcept { return raw_emissions_; }
-    uint64_t unique_emissions() const noexcept { return unique_emissions_; }
-    uint64_t committed_emissions() const noexcept { return committed_emissions_; }
-    uint64_t discarded_emissions() const noexcept { return discarded_emissions_; }
+    DiagnosticCounter raw_emissions() const noexcept { return raw_emissions_; }
+    DiagnosticCounter unique_emissions() const noexcept { return unique_emissions_; }
+    DiagnosticCounter committed_emissions() const noexcept { return committed_emissions_; }
+    DiagnosticCounter discarded_emissions() const noexcept { return discarded_emissions_; }
 
     const std::vector<uint32_t>& get_query_vertex_order() const noexcept {
         return query_vertex_order_;
@@ -52,10 +53,10 @@ private:
     std::set<std::vector<int64_t>> current_batch_seen_;
     std::vector<std::vector<int64_t>> pending_tuples_;
 
-    uint64_t raw_emissions_{0};
-    uint64_t unique_emissions_{0};
-    uint64_t committed_emissions_{0};
-    uint64_t discarded_emissions_{0};
+    DiagnosticCounter raw_emissions_{0};
+    DiagnosticCounter unique_emissions_{0};
+    DiagnosticCounter committed_emissions_{0};
+    DiagnosticCounter discarded_emissions_{0};
 };
 
 } // namespace rapidflow_apx

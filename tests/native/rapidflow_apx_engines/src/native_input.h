@@ -85,6 +85,7 @@ json::Value parse_json_strict_unique(const std::string& src, const std::string& 
 
 // Resolve effective mode & verify mutual exclusion / path aliasing before IO or output creation.
 InputMode resolve_and_validate_input_mode(const HarnessOptions& opts);
+NativeResourceLimits resolve_native_admission(const HarnessOptions& opts);
 
 // Native adapters produce the same compact graph setup used by the legacy harness.
 CommonWorkloadInput load_raw_text_workload(const HarnessOptions& opts);

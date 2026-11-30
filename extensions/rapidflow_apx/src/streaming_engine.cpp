@@ -40,7 +40,7 @@ ApxStreamingEngine::ApxStreamingEngine(
     ApxTupleSink& sink,
     const ApxQueryPlan& query_plan,
     EngineType engine_type,
-    uint64_t max_work,
+    std::optional<uint64_t> max_work,
     NlfMode nlf_mode,
     size_t max_nlf_memory_bytes,
     NeighborMode neighbor_mode
@@ -209,10 +209,10 @@ StreamStepResult ApxStreamingEngine::execute_step(const UpdateOperation& update,
         return true;
     };
 
-    uint64_t raw_before = sink_.raw_emissions();
-    uint64_t uniq_before = sink_.unique_emissions();
-    uint64_t com_before = sink_.committed_emissions();
-    uint64_t disc_before = sink_.discarded_emissions();
+    const auto raw_before = sink_.raw_emissions();
+    const auto uniq_before = sink_.unique_emissions();
+    const auto com_before = sink_.committed_emissions();
+    const auto disc_before = sink_.discarded_emissions();
 
     tx_manager_.set_counters(&step_counters_);
     StepResult step_res = tx_manager_.execute_update(update, callback);
@@ -227,10 +227,10 @@ StreamStepResult ApxStreamingEngine::execute_step(const UpdateOperation& update,
         cumulative_profiling_.accumulate(step_prof);
     }
 
-    step_counters_.raw_emissions = sink_.raw_emissions() - raw_before;
-    step_counters_.unique_emissions = sink_.unique_emissions() - uniq_before;
-    step_counters_.committed_emissions = sink_.committed_emissions() - com_before;
-    step_counters_.discarded_emissions = sink_.discarded_emissions() - disc_before;
+    step_counters_.raw_emissions = sink_.raw_emissions().delta_from(raw_before);
+    step_counters_.unique_emissions = sink_.unique_emissions().delta_from(uniq_before);
+    step_counters_.committed_emissions = sink_.committed_emissions().delta_from(com_before);
+    step_counters_.discarded_emissions = sink_.discarded_emissions().delta_from(disc_before);
 
     res.status = step_res.status;
     res.committed = step_res.committed;
