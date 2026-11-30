@@ -24,6 +24,7 @@ find_package(OpenSSL REQUIRED COMPONENTS Crypto)
 add_executable(rapidflow_apx_native
     src/main.cpp
     src/harness_runner.cpp
+    src/native_input.cpp
     src/measurement_seam_tests.cpp
     src/p4b_tests.cpp
     src/residual_tests.cpp
@@ -41,6 +42,7 @@ target_compile_options(rapidflow_apx_json_strings PRIVATE -Wall -Wextra)
 add_executable(rapidflow_apx_r21_resource_witness
     src/r21_resource_witness.cpp
     src/harness_runner.cpp
+    src/native_input.cpp
     src/p4b_tests.cpp
 )
 target_link_libraries(rapidflow_apx_r21_resource_witness PRIVATE rapidflow_apx_foundation OpenSSL::Crypto)

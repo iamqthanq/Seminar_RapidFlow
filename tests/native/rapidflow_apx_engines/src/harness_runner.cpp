@@ -1,5 +1,7 @@
 #include "harness_runner.h"
+#include "native_input.h"
 
+#include <fcntl.h>
 #include <algorithm>
 #include <cerrno>
 #include <charconv>
@@ -50,6 +52,26 @@ bool parse_execution_purpose(const std::string& text, ExecutionPurpose& purpose)
     }
     if (text == "diagnostic") {
         purpose = ExecutionPurpose::DIAGNOSTIC;
+        return true;
+    }
+    return false;
+}
+
+const char* ordering_policy_name(OrderingPolicy policy) noexcept {
+    switch (policy) {
+        case OrderingPolicy::INPUT: return "input";
+        case OrderingPolicy::CANONICAL: return "canonical";
+    }
+    return "input";
+}
+
+bool parse_ordering_policy(const std::string& text, OrderingPolicy& policy) noexcept {
+    if (text == "input") {
+        policy = OrderingPolicy::INPUT;
+        return true;
+    }
+    if (text == "canonical") {
+        policy = OrderingPolicy::CANONICAL;
         return true;
     }
     return false;
@@ -146,6 +168,24 @@ std::string serialize_step_json_with_tuples(
     return meta_str;
 }
 
+// Exclusive creation prevents Graph reports from modifying an input inode,
+// including when another process changes a pathname during ingestion.
+class NativeReportFile {
+public:
+    ~NativeReportFile() {
+        if (fd_ >= 0) ::close(fd_);
+    }
+
+    std::string create(const std::string& path) {
+        fd_ = ::open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0666);
+        if (fd_ < 0) throw NativeIoException("Cannot create new report '" + path + "': " + std::strerror(errno));
+        return "/proc/self/fd/" + std::to_string(fd_);
+    }
+
+private:
+    int fd_{-1};
+};
+
 bool write_root_with_steps_streamed(
     const std::string& path,
     json::Value& root_out,
@@ -233,16 +273,61 @@ json::Value unattempted_update(size_t index, const json::Value& update) {
     return record;
 }
 
+json::Value unattempted_common_update(size_t index, const CommonUpdateRecord& rec) {
+    auto record = make_step_record(index, "UNATTEMPTED");
+    record["op"] = json::Value(rec.op == UpdateOp::INSERT ? "+" : "-");
+    record["u"] = json::Value(rec.ext_u);
+    record["v"] = json::Value(rec.ext_v);
+    record["label"] = rec.label.type == LabelType::INT64 ? json::Value(rec.label.int_val) : json::Value(rec.label.str_val);
+    return record;
+}
+
+void attach_native_provenance(json::Value& root_out, const InputProvenance& prov, OrderingPolicy pol) {
+    root_out["input_format"] = json::Value(prov.input_format);
+    root_out["ordering_policy"] = json::Value(ordering_policy_name(pol));
+    json::Value p = json::Value::make_object();
+    p["data_graph_sha256"] = json::Value(prov.data_graph_sha256);
+    p["query_graph_sha256"] = json::Value(prov.query_graph_sha256);
+    p["stream_sha256"] = json::Value(prov.stream_sha256);
+    p["archival_layout_verified"] = json::Value(prov.archival_layout_verified);
+    p["numeric_preserved"] = json::Value(prov.numeric_preserved);
+    if (prov.has_codec) {
+        p["codec_sha256"] = json::Value(prov.codec_sha256);
+        p["codec_schema"] = json::Value(prov.codec_schema);
+    }
+    if (prov.has_manifest) {
+        p["manifest_sha256"] = json::Value(prov.manifest_sha256);
+        p["manifest_schema"] = json::Value(prov.manifest_schema);
+        p["storage_mode"] = json::Value(prov.storage_mode);
+        p["dataset_id"] = json::Value(prov.dataset_id);
+        p["peak_edges_checked"] = json::Value(prov.peak_edges_checked);
+    }
+    root_out["input_provenance"] = std::move(p);
+}
+
 struct StepFailure {
     const char* category;
     ExitCode exit_code;
+    const char* resource_reason = nullptr;
 };
+
+StepFailure pre_execution_failure(const std::exception& error) noexcept {
+    if (dynamic_cast<const NativeResourceLimitException*>(&error)) {
+        return {"RESOURCE_LIMIT_ERROR", ExitCode::RESOURCE_LIMIT_ERROR, "CONFIGURED_RESOURCE_LIMIT"};
+    }
+    if (dynamic_cast<const std::bad_alloc*>(&error)) {
+        return {"RESOURCE_LIMIT_ERROR", ExitCode::RESOURCE_LIMIT_ERROR, "ALLOCATION_FAILURE"};
+    }
+    return {"INPUT_SCHEMA_ERROR", ExitCode::INPUT_PARSE_ERROR};
+}
 
 StepFailure step_failure(StepStatus status, const std::string& error) noexcept {
     if (status == StepStatus::PREVALIDATION_FAILED) return {"PREVALIDATION_ERROR", ExitCode::STEP_FAILURE};
     if (status == StepStatus::FAULT_INJECTED) return {"FAULT_INJECTED", ExitCode::STEP_FAILURE};
     if (status == StepStatus::INVARIANT_VIOLATION) return {"INVARIANT_VIOLATION", ExitCode::STEP_FAILURE};
-    if (status == StepStatus::RESOURCE_EXHAUSTED) return {"RESOURCE_LIMIT_ERROR", ExitCode::RESOURCE_LIMIT_ERROR};
+    if (status == StepStatus::RESOURCE_EXHAUSTED) {
+        return {"RESOURCE_LIMIT_ERROR", ExitCode::RESOURCE_LIMIT_ERROR, "ALLOCATION_FAILURE"};
+    }
     if (status == StepStatus::CALLBACK_ABORTED && error.find("Work budget exceeded") != std::string::npos) {
         return {"WORK_BUDGET_EXCEEDED", ExitCode::WORK_BUDGET_EXCEEDED};
     }
@@ -509,8 +594,8 @@ int run_workload_with_options(
     BoundaryObserverFn observer,
     void* observer_ctx
 ) {
-    if (opts.workload_path.empty() || opts.output_path.empty()) {
-        std::cerr << "Error: --workload and --output are required.\n";
+    if (opts.output_path.empty()) {
+        std::cerr << "Error: --output is required.\n";
         return static_cast<int>(ExitCode::CLI_ARG_ERROR);
     }
     if (!opts.profile_output_path.empty() && opts.profile_output_path == opts.output_path) {
@@ -521,6 +606,15 @@ int run_workload_with_options(
         std::cerr << "Error: --wall-timeout-seconds must be in range 1..60\n";
         return static_cast<int>(ExitCode::CLI_ARG_ERROR);
     }
+
+    InputMode input_mode;
+    try {
+        input_mode = resolve_and_validate_input_mode(opts);
+    } catch (const NativeCliConflictException& e) {
+        std::cerr << "Error: " << e.what() << "\n";
+        return static_cast<int>(ExitCode::CLI_ARG_ERROR);
+    }
+    const bool legacy_json = input_mode == InputMode::LEGACY_JSON;
 
     EngineType engine_type = EngineType::M2;
     if (opts.engine_str == "m1") {
@@ -574,20 +668,22 @@ int run_workload_with_options(
 
     notify_observer(observer, MeasurementStage::PARSE_START, 0, observer_ctx);
     ProfilingTimePoint parse_t0 = ProfilingClock::now();
-    std::ifstream in_file(opts.workload_path, std::ios::in | std::ios::binary);
-    if (!in_file.is_open()) {
-        std::cerr << "Error: Cannot open workload file: " << opts.workload_path << "\n";
-        return static_cast<int>(ExitCode::IO_ERROR);
+    std::string input_src;
+    std::string input_sha256;
+    if (legacy_json) {
+        std::ifstream in_file(opts.workload_path, std::ios::in | std::ios::binary);
+        if (!in_file.is_open()) {
+            std::cerr << "Error: Cannot open workload file: " << opts.workload_path << "\n";
+            return static_cast<int>(ExitCode::IO_ERROR);
+        }
+        input_src.assign(std::istreambuf_iterator<char>(in_file), std::istreambuf_iterator<char>());
+        input_sha256 = compute_sha256_hex(input_src);
     }
-    std::string input_src((std::istreambuf_iterator<char>(in_file)), std::istreambuf_iterator<char>());
-    in_file.close();
-
-    std::string input_sha256 = compute_sha256_hex(input_src);
 
     json::Value root_out = json::Value::make_object();
     root_out["schema_version"] = json::Value("1.1.0");
     root_out["semantics_version"] = json::Value("D-R-1.0");
-    root_out["raw_input_sha256"] = json::Value(input_sha256);
+    if (legacy_json) root_out["raw_input_sha256"] = json::Value(input_sha256);
     root_out["engine_name"] = json::Value(opts.engine_str);
     root_out["engine"] = json::Value(opts.engine_str);
     root_out["case_id"] = json::Value("UNKNOWN");
@@ -628,16 +724,34 @@ int run_workload_with_options(
                      detail, attempted_steps, committed_steps);
     };
 
+    const char* input_phase = "TEXT_CODEC_STREAM";
     try {
-        json::Value root_in = json::Parser::parse(input_src);
+        CommonWorkloadInput input;
+        json::Value root_in;
+        if (legacy_json) {
+            root_in = json::Parser::parse(input_src);
+        } else {
+            input = load_common_workload_input(opts);
+            attach_native_provenance(root_out, input.provenance, input.ordering_policy);
+            root_out["text_parse_status"] = json::Value("PASS");
+            if (input.provenance.has_codec) root_out["codec_validation_status"] = json::Value("PASS");
+            if (input.provenance.peak_edges_checked) root_out["stream_validation_status"] = json::Value("PASS");
+            if (opts.validate_only) root_out["matching_status"] = json::Value("MATCHING_NOT_RUN");
+            if (!opts.test_fault_tag.empty() && opts.test_fault_step >= input.updates.size()) {
+                throw NativeCliConflictException("Test fault step is outside the stream");
+            }
+        }
         ProfilingTimePoint parse_t1 = ProfilingClock::now();
         run_profiling.input_parsing_ns = std::chrono::duration_cast<ProfilingNanoseconds>(parse_t1 - parse_t0).count();
         macro_timing.input_parsing_ns = run_profiling.input_parsing_ns;
         notify_observer(observer, MeasurementStage::PARSE_END, 0, observer_ctx);
 
-        std::string case_id = root_in.contains("case_id") ? root_in["case_id"].as_string() : "unknown";
+        std::string case_id = legacy_json
+            ? (root_in.contains("case_id") ? root_in["case_id"].as_string() : "unknown")
+            : input.case_id;
         root_out["case_id"] = json::Value(case_id);
 
+        if (!legacy_json) continue_on_error = input.continue_on_error;
         if (root_in.contains("continue_on_error")) {
             if (!root_in["continue_on_error"].is_bool()) {
                 throw std::invalid_argument("Field 'continue_on_error' must be boolean, got non-boolean type");
@@ -655,13 +769,13 @@ int run_workload_with_options(
             }
         }
 
-        if (root_in.contains("updates") && root_in["updates"].is_array()) {
-            int64_t total_u = static_cast<int64_t>(root_in["updates"].as_array().size());
+        if (!legacy_json || (root_in.contains("updates") && root_in["updates"].is_array())) {
+            int64_t total_u = static_cast<int64_t>(legacy_json ? root_in["updates"].as_array().size() : input.updates.size());
             root_out["execution"]["total_steps"] = json::Value(total_u);
             root_out["execution"]["unattempted_steps"] = json::Value(total_u);
         }
 
-        uint32_t k = 0;
+        uint32_t k = input.k;
         if (root_in.contains("k")) {
             const auto& k_val = root_in["k"];
             if (!k_val.is_int()) {
@@ -678,8 +792,8 @@ int run_workload_with_options(
         }
 
         uint64_t default_limit = CANONICAL_MAX_WORK_CAP;
-        uint64_t workload_requested_limit = CANONICAL_MAX_WORK_CAP;
-        bool workload_requested_set = false;
+        uint64_t workload_requested_limit = input.workload_max_work;
+        bool workload_requested_set = input.workload_max_work_set;
         if (root_in.contains("max_work")) {
             const auto& mw_val = root_in["max_work"];
             if (!mw_val.is_int()) {
@@ -716,81 +830,92 @@ int run_workload_with_options(
         notify_observer(observer, MeasurementStage::INIT_START, 0, observer_ctx);
         ProfilingTimePoint init_wall_t0 = ProfilingClock::now();
 
-        ApxTypedCodec codec;
-
-        if (!root_in.contains("query")) {
-            throw std::invalid_argument("Workload missing required 'query' object");
-        }
-        const auto& q_obj = root_in["query"];
-        const auto& q_v_arr = q_obj["vertices"].as_array();
-        const auto& q_e_arr = q_obj["edges"].as_array();
-
+        auto& codec = input.codec;
         std::vector<int64_t> q_ext_vids;
         std::vector<TypedLabel> q_v_labels;
-        for (const auto& v : q_v_arr) {
-            if (!v.contains("id") || !v["id"].is_int()) {
-                throw std::invalid_argument("Query vertex 'id' must be an integer");
-            }
-            int64_t vid = v["id"].as_int();
-            TypedLabel lbl = parse_typed_label(v["label"]);
-            q_ext_vids.push_back(vid);
-            q_v_labels.push_back(lbl);
-            codec.intern_query_vertex(vid);
-            codec.intern_vertex_label(lbl);
-        }
-
         struct ExtEdge { int64_t u; int64_t v; TypedLabel label; };
         std::vector<ExtEdge> q_ext_edges;
-        for (const auto& e : q_e_arr) {
-            if (!e.contains("u") || !e["u"].is_int() || !e.contains("v") || !e["v"].is_int()) {
-                throw std::invalid_argument("Query edge endpoints 'u' and 'v' must be integers");
+        if (legacy_json) {
+            if (!root_in.contains("query")) {
+                throw std::invalid_argument("Workload missing required 'query' object");
             }
-            int64_t u = e["u"].as_int();
-            int64_t v = e["v"].as_int();
-            TypedLabel lbl = parse_typed_label(e["label"]);
-            q_ext_edges.push_back({u, v, lbl});
-            codec.intern_edge_label(lbl);
+            const auto& q_obj = root_in["query"];
+            const auto& q_v_arr = q_obj["vertices"].as_array();
+            const auto& q_e_arr = q_obj["edges"].as_array();
+
+            for (const auto& v : q_v_arr) {
+                if (!v.contains("id") || !v["id"].is_int()) {
+                    throw std::invalid_argument("Query vertex 'id' must be an integer");
+                }
+                int64_t vid = v["id"].as_int();
+                TypedLabel lbl = parse_typed_label(v["label"]);
+                q_ext_vids.push_back(vid);
+                q_v_labels.push_back(lbl);
+                codec.intern_query_vertex(vid);
+                codec.intern_vertex_label(lbl);
+            }
+
+            for (const auto& e : q_e_arr) {
+                if (!e.contains("u") || !e["u"].is_int() || !e.contains("v") || !e["v"].is_int()) {
+                    throw std::invalid_argument("Query edge endpoints 'u' and 'v' must be integers");
+                }
+                int64_t u = e["u"].as_int();
+                int64_t v = e["v"].as_int();
+                TypedLabel lbl = parse_typed_label(e["label"]);
+                q_ext_edges.push_back({u, v, lbl});
+                codec.intern_edge_label(lbl);
+            }
+
         }
 
         notify_observer(observer, MeasurementStage::GRAPH_INIT_START, 0, observer_ctx);
         ProfilingTimePoint ginit_t0 = ProfilingClock::now();
+        input_phase = "GRAPH_INIT";
         ApxAuthoritativeGraph graph;
-        if (!root_in.contains("initial_graph")) {
-            throw std::invalid_argument("Workload missing required 'initial_graph' object");
-        }
-        const auto& init_g = root_in["initial_graph"];
-        const auto& init_v_arr = init_g["vertices"].as_array();
-        const auto& init_e_arr = init_g["edges"].as_array();
-
-        std::vector<std::pair<uint32_t, uint32_t>> base_vertices;
-        base_vertices.reserve(init_v_arr.size());
-        for (const auto& v : init_v_arr) {
-            if (!v.contains("id") || !v["id"].is_int()) {
-                throw std::invalid_argument("Initial graph vertex 'id' must be an integer");
+        auto& base_vertices = input.base_vertices;
+        auto& base_edges = input.base_edges;
+        if (legacy_json) {
+            if (!root_in.contains("initial_graph")) {
+                throw std::invalid_argument("Workload missing required 'initial_graph' object");
             }
-            int64_t vid = v["id"].as_int();
-            TypedLabel lbl = parse_typed_label(v["label"]);
-            uint32_t dense_u = codec.intern_data_vertex(vid);
-            uint32_t dense_lbl = codec.intern_vertex_label(lbl);
-            base_vertices.emplace_back(dense_u, dense_lbl);
-        }
+            const auto& init_g = root_in["initial_graph"];
+            const auto& init_v_arr = init_g["vertices"].as_array();
+            const auto& init_e_arr = init_g["edges"].as_array();
 
-        std::vector<std::tuple<uint32_t, uint32_t, uint32_t>> base_edges;
-        base_edges.reserve(init_e_arr.size());
-        for (const auto& e : init_e_arr) {
-            if (!e.contains("u") || !e["u"].is_int() || !e.contains("v") || !e["v"].is_int()) {
-                throw std::invalid_argument("Initial graph edge endpoints 'u' and 'v' must be integers");
+            base_vertices.reserve(init_v_arr.size());
+            for (const auto& v : init_v_arr) {
+                if (!v.contains("id") || !v["id"].is_int()) {
+                    throw std::invalid_argument("Initial graph vertex 'id' must be an integer");
+                }
+                int64_t vid = v["id"].as_int();
+                TypedLabel lbl = parse_typed_label(v["label"]);
+                uint32_t dense_u = codec.intern_data_vertex(vid);
+                uint32_t dense_lbl = codec.intern_vertex_label(lbl);
+                base_vertices.emplace_back(dense_u, dense_lbl);
             }
-            int64_t u = e["u"].as_int();
-            int64_t v = e["v"].as_int();
-            TypedLabel lbl = parse_typed_label(e["label"]);
-            uint32_t dense_u = codec.intern_data_vertex(u);
-            uint32_t dense_v = codec.intern_data_vertex(v);
-            uint32_t dense_lbl = codec.intern_edge_label(lbl);
-            base_edges.emplace_back(dense_u, dense_v, dense_lbl);
+
+            base_edges.reserve(init_e_arr.size());
+            for (const auto& e : init_e_arr) {
+                if (!e.contains("u") || !e["u"].is_int() || !e.contains("v") || !e["v"].is_int()) {
+                    throw std::invalid_argument("Initial graph edge endpoints 'u' and 'v' must be integers");
+                }
+                int64_t u = e["u"].as_int();
+                int64_t v = e["v"].as_int();
+                TypedLabel lbl = parse_typed_label(e["label"]);
+                uint32_t dense_u = codec.intern_data_vertex(u);
+                uint32_t dense_v = codec.intern_data_vertex(v);
+                uint32_t dense_lbl = codec.intern_edge_label(lbl);
+                base_edges.emplace_back(dense_u, dense_v, dense_lbl);
+            }
+
         }
 
         graph.load_baseline(base_vertices, base_edges);
+        if (!legacy_json) {
+            decltype(input.base_vertices){}.swap(base_vertices);
+            decltype(input.base_edges){}.swap(base_edges);
+            root_out["graph_init_status"] = json::Value("PASS");
+        }
         ProfilingTimePoint ginit_t1 = ProfilingClock::now();
         run_profiling.graph_init_ns = std::chrono::duration_cast<ProfilingNanoseconds>(ginit_t1 - ginit_t0).count();
         macro_timing.graph_init_ns = run_profiling.graph_init_ns;
@@ -798,26 +923,37 @@ int run_workload_with_options(
 
         notify_observer(observer, MeasurementStage::QUERY_PREP_START, 0, observer_ctx);
         ProfilingTimePoint qp_t0 = ProfilingClock::now();
-        uint32_t num_q = static_cast<uint32_t>(q_ext_vids.size());
-        std::vector<uint32_t> q_dense_vlabels(num_q, 0);
-        for (size_t i = 0; i < q_ext_vids.size(); ++i) {
-            uint32_t dense_u = codec.get_query_vertex(q_ext_vids[i]);
-            q_dense_vlabels[dense_u] = codec.get_vertex_label_id(q_v_labels[i]);
-        }
+        input_phase = "QUERY_PLAN";
+        auto& q_dense_vlabels = input.q_dense_vlabels;
+        auto& q_dense_edges = input.q_dense_edges;
+        uint32_t num_q = input.num_q_vertices;
+        if (legacy_json) {
+            num_q = static_cast<uint32_t>(q_ext_vids.size());
+            q_dense_vlabels.assign(num_q, 0);
+            for (size_t i = 0; i < q_ext_vids.size(); ++i) {
+                uint32_t dense_u = codec.get_query_vertex(q_ext_vids[i]);
+                q_dense_vlabels[dense_u] = codec.get_vertex_label_id(q_v_labels[i]);
+            }
 
-        std::vector<QueryEdge> q_dense_edges;
-        q_dense_edges.reserve(q_ext_edges.size());
-        for (const auto& e : q_ext_edges) {
-            uint32_t dense_u = codec.get_query_vertex(e.u);
-            uint32_t dense_v = codec.get_query_vertex(e.v);
-            uint32_t dense_lbl = codec.get_edge_label_id(e.label);
-            q_dense_edges.push_back({dense_u, dense_v, dense_lbl});
+            q_dense_edges.reserve(q_ext_edges.size());
+            for (const auto& e : q_ext_edges) {
+                uint32_t dense_u = codec.get_query_vertex(e.u);
+                uint32_t dense_v = codec.get_query_vertex(e.v);
+                uint32_t dense_lbl = codec.get_edge_label_id(e.label);
+                q_dense_edges.push_back({dense_u, dense_v, dense_lbl});
+            }
+
         }
 
         std::vector<uint32_t> canonical_order = codec.get_query_canonical_order();
 
         ApxQueryPlan query_plan;
         query_plan.build(num_q, q_dense_vlabels, q_dense_edges, canonical_order, k);
+        if (input.provenance.has_expected_lambda && query_plan.get_lambda() != input.provenance.expected_lambda) {
+            throw std::invalid_argument("Manifest lambda does not match native query plan");
+        }
+        if (!legacy_json) root_out["query_plan_status"] = json::Value("PASS");
+        input_phase = "ENGINE_INIT";
         ProfilingTimePoint qp_t1 = ProfilingClock::now();
         run_profiling.query_prep_ns = std::chrono::duration_cast<ProfilingNanoseconds>(qp_t1 - qp_t0).count();
         macro_timing.query_prep_ns = run_profiling.query_prep_ns;
@@ -872,11 +1008,21 @@ int run_workload_with_options(
         root_out["computed_lambda"] = json::Value(query_plan.get_lambda());
         root_out["query_canonical_order"] = can_order_arr;
 
-        if (!root_in.contains("updates") || !root_in["updates"].is_array()) {
+        if (legacy_json && (!root_in.contains("updates") || !root_in["updates"].is_array())) {
             throw std::invalid_argument("Workload missing required 'updates' array");
         }
-        const auto& upd_arr = root_in["updates"].as_array();
-        size_t total_steps = upd_arr.size();
+        const auto* legacy_updates = legacy_json ? &root_in["updates"].as_array() : nullptr;
+        const auto suffix_record = [&](size_t index) {
+            return legacy_json ? unattempted_update(index, (*legacy_updates)[index])
+                               : unattempted_common_update(index, input.updates[index]);
+        };
+        const size_t total_steps = opts.validate_only ? 0 : (legacy_json ? legacy_updates->size() : input.updates.size());
+        if (opts.validate_only) {
+            root_out["input_stream_updates"] = json::Value(input.updates.size());
+            root_out["matching_status"] = json::Value("MATCHING_NOT_RUN");
+            root_out["stream_validation_status"] = json::Value(input.provenance.peak_edges_checked ? "PASS" : "STRUCTURAL_PASS");
+        }
+        input_phase = "EXECUTION";
         size_t delivered_steps = 0;
         size_t completed_steps = 0;
         size_t failed_steps = 0;
@@ -896,12 +1042,29 @@ int run_workload_with_options(
             first_failing_error = message;
         };
 
-        auto parse_fault_hooks = [&](const json::Value& upd_val, std::string& fault_out) {
-            using FaultPoint = ApxTransactionManager::FaultPoint;
-            fault_out.clear();
-            if (upd_val.contains("fault") && upd_val["fault"].is_string()) {
-                fault_out = upd_val["fault"].as_string();
+        size_t terminal_resource_step = total_steps;
+        const char* terminal_resource_reason = nullptr;
+        const auto record_step_failure = [&](size_t index, StepFailure failure, const std::string& message) {
+            if (failure.resource_reason) {
+                terminal_resource_step = index;
+                terminal_resource_reason = failure.resource_reason;
             }
+            remember_failure(index, failure, message);
+        };
+
+        const auto report_terminal_resource = [&] {
+            // First-failure reporting (and delivery-error precedence) keeps its existing contract.
+            if (terminal_resource_reason && (terminal_resource_step != first_failing_step || delivery_failed)) {
+                json::Value terminal = json::Value::make_object();
+                terminal["step_index"] = json::Value(terminal_resource_step);
+                terminal["error_category"] = json::Value("RESOURCE_LIMIT_ERROR");
+                terminal["reason"] = json::Value(terminal_resource_reason);
+                root_out["terminal_resource_failure"] = std::move(terminal);
+            }
+        };
+
+        auto apply_fault_hooks = [&](const std::string& fault_out) {
+            using FaultPoint = ApxTransactionManager::FaultPoint;
             auto tx_fault = FaultPoint::NONE;
             auto m2_fault = M2FaultHook::NONE;
             if (fault_out == "BEFORE_MUTATION") tx_fault = FaultPoint::BEFORE_MUTATION;
@@ -920,6 +1083,47 @@ int run_workload_with_options(
             return tx_fault != FaultPoint::NONE || m2_fault != M2FaultHook::NONE;
         };
 
+        const auto execute_update = [&](const UpdateOperation& update, size_t index) {
+            if (input_mode == InputMode::RAW_TEXT && update.op == UpdateOp::INSERT
+                && graph.get_edges_count() >= opts.resource_limits.max_edges
+                && update.ext_u != update.ext_v && codec.has_data_vertex(update.ext_u)
+                && codec.has_data_vertex(update.ext_v)
+                && !graph.has_edge(codec.get_data_vertex(update.ext_u), codec.get_data_vertex(update.ext_v))) {
+                throw NativeResourceLimitException("Update would exceed max_edges");
+            }
+            return streaming_engine.execute_step(update, static_cast<uint32_t>(index));
+        };
+
+        const auto read_update = [&](size_t index, const char*& canonical_op, std::string& fault, bool& fault_present) {
+            if (!legacy_json) {
+                const auto& update = input.updates[index];
+                canonical_op = update.op == UpdateOp::INSERT ? "+" : "-";
+                fault_present = !opts.test_fault_tag.empty() && index == opts.test_fault_step;
+                if (fault_present) fault = opts.test_fault_tag;
+                return UpdateOperation{update.op, update.ext_u, update.ext_v, update.label};
+            }
+
+            const auto& update = (*legacy_updates)[index];
+            if (!update.is_object() || !update.contains("op") || !update["op"].is_string()) {
+                throw std::invalid_argument("Update 'op' must be a string");
+            }
+            const auto& op = update["op"].as_string();
+            canonical_op = canonical_update_op(op);
+            if (!canonical_op) {
+                throw std::invalid_argument("Invalid update operation '" + op + "': must be '+', '-', 'INSERT', or 'DELETE'");
+            }
+            if (!update.contains("u") || !update["u"].is_int() || !update.contains("v") || !update["v"].is_int()) {
+                throw std::invalid_argument("Update edge endpoints 'u' and 'v' must be integers");
+            }
+            auto operation = UpdateOperation{
+                *canonical_op == '+' ? UpdateOp::INSERT : UpdateOp::DELETE,
+                update["u"].as_int(), update["v"].as_int(), parse_typed_label(update["label"])
+            };
+            fault_present = update.contains("fault") && update["fault"].is_string();
+            if (fault_present) fault = update["fault"].as_string();
+            return operation;
+        };
+
         if (deep_diagnostics_enabled) {
             // Correctness mode: exact legacy per-step behavior with full graph_state and codec_state reconstruction
             notify_observer(observer, MeasurementStage::PRIMARY_TIMER_START, 0, observer_ctx);
@@ -927,7 +1131,6 @@ int run_workload_with_options(
 
             for (size_t step_idx = 0; step_idx < total_steps; ++step_idx) {
                 notify_observer(observer, MeasurementStage::STEP_EXECUTE_START, step_idx, observer_ctx);
-                const auto& upd_val = upd_arr[step_idx];
                 auto step_json = make_step_record(step_idx, "NOT_EXECUTED");
                 const char* execution_status = nullptr;
                 const char* delivery_stage = nullptr;
@@ -938,38 +1141,23 @@ int run_workload_with_options(
                 std::string fault;
                 bool has_active_fault = false;
                 try {
-                    if (!upd_val.is_object() || !upd_val.contains("op") || !upd_val["op"].is_string()) {
-                        throw std::invalid_argument("Update 'op' must be a string");
-                    }
-                    const auto& op_str = upd_val["op"].as_string();
-                    const char* canonical_op = canonical_update_op(op_str);
-                    if (!canonical_op) {
-                        throw std::invalid_argument("Invalid update operation '" + op_str + "': must be '+', '-', 'INSERT', or 'DELETE'");
-                    }
-                    const UpdateOp op = *canonical_op == '+' ? UpdateOp::INSERT : UpdateOp::DELETE;
+                    const char* canonical_op = nullptr;
+                    bool fault_present = false;
+                    auto upd = read_update(step_idx, canonical_op, fault, fault_present);
+                    step_json["op"] = json::Value(canonical_op);
+                    step_json["u"] = json::Value(upd.ext_u);
+                    step_json["v"] = json::Value(upd.ext_v);
+                    step_json["label"] = typed_label_to_json(upd.label);
 
-                    if (!upd_val.contains("u") || !upd_val["u"].is_int() || !upd_val.contains("v") || !upd_val["v"].is_int()) {
-                        throw std::invalid_argument("Update edge endpoints 'u' and 'v' must be integers");
-                    }
-                    int64_t ext_u = upd_val["u"].as_int();
-                    int64_t ext_v = upd_val["v"].as_int();
-                    TypedLabel lbl = parse_typed_label(upd_val["label"]);
-
-                    step_json["op"] = json::Value(op == UpdateOp::INSERT ? "+" : "-");
-                    step_json["u"] = json::Value(ext_u);
-                    step_json["v"] = json::Value(ext_v);
-                    step_json["label"] = typed_label_to_json(lbl);
-
-                    has_active_fault = parse_fault_hooks(upd_val, fault);
-                    UpdateOperation upd{op, ext_u, ext_v, lbl};
-                    StreamStepResult step_res = streaming_engine.execute_step(upd, static_cast<uint32_t>(step_idx));
+                    has_active_fault = apply_fault_hooks(fault);
+                    StreamStepResult step_res = execute_update(upd, step_idx);
                     committed = step_res.committed;
                     if (committed) ++committed_steps;
                     execution_status = step_status_to_string(step_res.status);
                     failed = step_res.status != StepStatus::SUCCESS;
                     if (failed) {
                         auto failure = step_failure(step_res.status, step_res.error_message);
-                        remember_failure(step_idx, failure, step_res.error_message);
+                        record_step_failure(step_idx, failure, step_res.error_message);
                         step_json["error_category"] = json::Value(failure.category);
                     }
 
@@ -1036,8 +1224,7 @@ int run_workload_with_options(
                         failure_record["delivery_stage"] = json::Value(delivery_stage ? delivery_stage : "RESULT_JSON");
                         failure_record["error"] = json::Value(delivery_error);
                         failure_record["error_category"] = json::Value("RESULT_DELIVERY_ERROR");
-                        if (upd_val.contains("fault") && upd_val["fault"].is_string()
-                            && upd_val["fault"].as_string().rfind("REPORT_", 0) == 0) {
+                        if (fault.rfind("REPORT_", 0) == 0) {
                             notify_observer(observer, MeasurementStage::CONSTRUCT_GRAPH_DIAGNOSTICS, step_idx, observer_ctx);
                             failure_record["graph_state"] = build_graph_state_json(graph, codec);
                             if (const auto* index = streaming_engine.get_nlf_index()) {
@@ -1047,11 +1234,8 @@ int run_workload_with_options(
                         }
                         serialized_steps.push_back(json::serialize(failure_record, 0));
                     } else {
-                        const bool exhausted = dynamic_cast<const std::bad_alloc*>(&e) != nullptr;
-                        const StepFailure failure = exhausted
-                            ? StepFailure{"RESOURCE_LIMIT_ERROR", ExitCode::RESOURCE_LIMIT_ERROR}
-                            : StepFailure{"INPUT_SCHEMA_ERROR", ExitCode::INPUT_PARSE_ERROR};
-                        remember_failure(step_idx, failure, e.what());
+                        const auto failure = pre_execution_failure(e);
+                        record_step_failure(step_idx, failure, e.what());
                         step_json["status"] = json::Value("ERROR");
                         step_json["error"] = json::Value(e.what());
                         step_json["error_category"] = json::Value(failure.category);
@@ -1063,11 +1247,11 @@ int run_workload_with_options(
                 else ++completed_steps;
                 notify_observer(observer, MeasurementStage::STEP_EXECUTE_END, step_idx, observer_ctx);
 
-                const bool poisoned_or_oom = streaming_engine.get_tx_manager().is_session_poisoned()
-                    || (first_failing_exit == ExitCode::RESOURCE_LIMIT_ERROR);
-                if (delivery_failed || (failed && !continue_on_error) || poisoned_or_oom) {
+                const bool terminal_step = streaming_engine.get_tx_manager().is_session_poisoned()
+                    || terminal_resource_step == step_idx;
+                if (delivery_failed || (failed && !continue_on_error) || terminal_step) {
                     for (size_t rem = step_idx + 1; rem < total_steps; ++rem) {
-                        serialized_steps.push_back(json::serialize(unattempted_update(rem, upd_arr[rem]), 0));
+                        serialized_steps.push_back(json::serialize(suffix_record(rem), 0));
                     }
                     break;
                 }
@@ -1156,6 +1340,7 @@ int run_workload_with_options(
                 final_exit_code = ExitCode::SUCCESS;
             }
 
+            report_terminal_resource();
             ProfilingTimePoint report_t1 = ProfilingClock::now();
             macro_timing.reporting_wall_ns = std::chrono::duration_cast<ProfilingNanoseconds>(report_t1 - report_t0).count();
             notify_observer(observer, MeasurementStage::REPORTING_END, 0, observer_ctx);
@@ -1170,7 +1355,6 @@ int run_workload_with_options(
 
             for (size_t step_idx = 0; step_idx < total_steps; ++step_idx) {
                 notify_observer(observer, MeasurementStage::STEP_EXECUTE_START, step_idx, observer_ctx);
-                const auto& upd_val = upd_arr[step_idx];
                 RetainedStepOutcome outcome;
                 outcome.step_index = step_idx;
                 bool failed = false;
@@ -1178,35 +1362,29 @@ int run_workload_with_options(
                 ++attempted_steps;
 
                 try {
-                    if (!upd_val.is_object() || !upd_val.contains("op") || !upd_val["op"].is_string()) {
-                        throw std::invalid_argument("Update 'op' must be a string");
-                    }
-                    const auto& op_str = upd_val["op"].as_string();
-                    const char* canonical_op = canonical_update_op(op_str);
-                    if (!canonical_op) {
-                        throw std::invalid_argument("Invalid update operation '" + op_str + "': must be '+', '-', 'INSERT', or 'DELETE'");
-                    }
-                    const UpdateOp op = *canonical_op == '+' ? UpdateOp::INSERT : UpdateOp::DELETE;
+                    bool fault_present = false;
+                    const char* canonical_op = nullptr;
+                    auto upd = [&] {
+                        try {
+                            return read_update(step_idx, canonical_op, outcome.fault_tag, fault_present);
+                        } catch (...) {
+                            outcome.has_op = canonical_op != nullptr;
+                            outcome.canonical_op = canonical_op;
+                            throw;
+                        }
+                    }();
                     outcome.has_op = true;
-                    outcome.canonical_op = (*canonical_op == '+' ? "+" : "-");
-
-                    if (!upd_val.contains("u") || !upd_val["u"].is_int() || !upd_val.contains("v") || !upd_val["v"].is_int()) {
-                        throw std::invalid_argument("Update edge endpoints 'u' and 'v' must be integers");
-                    }
-                    int64_t ext_u = upd_val["u"].as_int();
-                    int64_t ext_v = upd_val["v"].as_int();
-                    TypedLabel lbl = parse_typed_label(upd_val["label"]);
-                    outcome.ext_u = ext_u;
-                    outcome.ext_v = ext_v;
+                    outcome.canonical_op = canonical_op;
+                    outcome.ext_u = upd.ext_u;
+                    outcome.ext_v = upd.ext_v;
                     outcome.has_label = true;
-                    outcome.label = lbl;
+                    outcome.label = upd.label;
 
-                    if (upd_val.contains("fault") && upd_val["fault"].is_string()) {
-                        parse_fault_hooks(upd_val, outcome.fault_tag);
+                    if (fault_present || !opts.test_fault_tag.empty()) {
+                        apply_fault_hooks(outcome.fault_tag);
                     }
 
-                    UpdateOperation upd{op, ext_u, ext_v, lbl};
-                    outcome.step_res = streaming_engine.execute_step(upd, static_cast<uint32_t>(step_idx));
+                    outcome.step_res = execute_update(upd, step_idx);
                     outcome.has_step_res = true;
 
                     if (outcome.step_res.committed) {
@@ -1215,7 +1393,7 @@ int run_workload_with_options(
                     failed = (outcome.step_res.status != StepStatus::SUCCESS);
                     if (failed) {
                         auto failure = step_failure(outcome.step_res.status, outcome.step_res.error_message);
-                        remember_failure(step_idx, failure, outcome.step_res.error_message);
+                        record_step_failure(step_idx, failure, outcome.step_res.error_message);
                     }
                     // Post-commit reporting faults tested outside graph diagnostics still abort step delivery
                     if (outcome.fault_tag == "REPORT_AFTER_COMMIT" || outcome.fault_tag == "REPORT_RESULT_JSON" || outcome.fault_tag == "REPORT_APPEND_STEP") {
@@ -1225,12 +1403,9 @@ int run_workload_with_options(
                 } catch (const std::exception& e) {
                     failed = true;
                     outcome.pre_exec_error = true;
-                    const bool exhausted = dynamic_cast<const std::bad_alloc*>(&e) != nullptr;
-                    outcome.pre_exec_failure = exhausted
-                        ? StepFailure{"RESOURCE_LIMIT_ERROR", ExitCode::RESOURCE_LIMIT_ERROR}
-                        : StepFailure{"INPUT_SCHEMA_ERROR", ExitCode::INPUT_PARSE_ERROR};
+                    outcome.pre_exec_failure = pre_execution_failure(e);
                     outcome.pre_exec_message = e.what();
-                    remember_failure(step_idx, outcome.pre_exec_failure, e.what());
+                    record_step_failure(step_idx, outcome.pre_exec_failure, e.what());
                 }
 
                 if (failed) ++failed_steps;
@@ -1239,9 +1414,9 @@ int run_workload_with_options(
                 retained_steps.push_back(std::move(outcome));
                 notify_observer(observer, MeasurementStage::STEP_EXECUTE_END, step_idx, observer_ctx);
 
-                const bool poisoned_or_oom = streaming_engine.get_tx_manager().is_session_poisoned()
-                    || (first_failing_exit == ExitCode::RESOURCE_LIMIT_ERROR);
-                if (stop_for_delivery_fault || (failed && !continue_on_error) || poisoned_or_oom) {
+                const bool terminal_step = streaming_engine.get_tx_manager().is_session_poisoned()
+                    || terminal_resource_step == step_idx;
+                if (stop_for_delivery_fault || (failed && !continue_on_error) || terminal_step) {
                     break;
                 }
             }
@@ -1332,7 +1507,7 @@ int run_workload_with_options(
             }
 
             for (size_t rem = retained_steps.size(); rem < total_steps; ++rem) {
-                serialized_steps.push_back(json::serialize(unattempted_update(rem, upd_arr[rem]), 0));
+                serialized_steps.push_back(json::serialize(suffix_record(rem), 0));
             }
 
             json::Value exec_obj = json::Value::make_object();
@@ -1410,10 +1585,22 @@ int run_workload_with_options(
                 final_exit_code = ExitCode::SUCCESS;
             }
 
+            report_terminal_resource();
             ProfilingTimePoint report_t1 = ProfilingClock::now();
             macro_timing.reporting_wall_ns = std::chrono::duration_cast<ProfilingNanoseconds>(report_t1 - report_t0).count();
             notify_observer(observer, MeasurementStage::REPORTING_END, 0, observer_ctx);
         }
+    } catch (const NativeResourceLimitException& e) {
+        root_out["error_category"] = json::Value("RESOURCE_LIMIT_ERROR");
+        root_out["error_message"] = json::Value(e.what());
+        final_exit_code = ExitCode::RESOURCE_LIMIT_ERROR;
+    } catch (const NativeIoException& e) {
+        root_out["error_category"] = json::Value("IO_ERROR");
+        root_out["error_message"] = json::Value(e.what());
+        final_exit_code = ExitCode::IO_ERROR;
+    } catch (const NativeCliConflictException& e) {
+        std::cerr << "Error: " << e.what() << "\n";
+        return static_cast<int>(ExitCode::CLI_ARG_ERROR);
     } catch (const InvalidThresholdException& e) {
         root_out["status"] = json::Value("FAIL");
         root_out["error_category"] = json::Value("DOMAIN_ERROR");
@@ -1454,6 +1641,11 @@ int run_workload_with_options(
         final_exit_code = ExitCode::UNCAUGHT_ERROR;
     }
 
+    if (!legacy_json && final_exit_code != ExitCode::SUCCESS) {
+        root_out["failure_phase"] = json::Value(input_phase);
+        std::cerr << root_out["error_category"].as_string() << ": " << root_out["error_message"].as_string() << "\n";
+    }
+
     if (opts.explicit_execution_purpose) {
         attach_measurement_metadata(
             root_out, opts.execution_purpose, profiling_enabled, deep_diagnostics_enabled, macro_timing
@@ -1462,18 +1654,25 @@ int run_workload_with_options(
 
     try {
         std::string err_msg;
-        if (!write_root_with_steps_streamed(opts.output_path, root_out, serialized_steps, err_msg)) {
+        NativeReportFile native_result;
+        const auto result_path = legacy_json ? opts.output_path : native_result.create(opts.output_path);
+        if (!write_root_with_steps_streamed(result_path, root_out, serialized_steps, err_msg)) {
             std::fprintf(stderr, "Output write failure: ");
             fatal_delivery(err_msg.c_str());
             return static_cast<int>(ExitCode::IO_ERROR);
         }
         if (!opts.profile_output_path.empty() && profiling_enabled && root_out.contains("profiling")) {
-            if (!write_json_file_safe(opts.profile_output_path, json::serialize(root_out["profiling"], 2), err_msg)) {
+            NativeReportFile native_profile;
+            const auto profile_path = legacy_json ? opts.profile_output_path : native_profile.create(opts.profile_output_path);
+            if (!write_json_file_safe(profile_path, json::serialize(root_out["profiling"], 2), err_msg)) {
                 std::fprintf(stderr, "Profile output write failure: ");
                 fatal_delivery(err_msg.c_str());
                 return static_cast<int>(ExitCode::IO_ERROR);
             }
         }
+    } catch (const NativeIoException& e) {
+        fatal_delivery(e.what());
+        return static_cast<int>(ExitCode::IO_ERROR);
     } catch (const std::exception& e) {
         fatal_delivery(e.what());
         return static_cast<int>(ExitCode::RESULT_DELIVERY_ERROR);

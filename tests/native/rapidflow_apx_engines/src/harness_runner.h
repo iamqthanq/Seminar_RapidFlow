@@ -2,6 +2,7 @@
 #define RAPIDFLOW_APX_HARNESS_RUNNER_H
 
 #include <cstdint>
+#include <limits>
 #include <string>
 
 #include "rapidflow_apx/m2_event_engine.h"
@@ -27,6 +28,28 @@ enum class ExecutionPurpose {
     CORRECTNESS,
     PERFORMANCE,
     DIAGNOSTIC
+};
+
+enum class InputMode {
+    UNSPECIFIED,
+    LEGACY_JSON,
+    RAW_TEXT,
+    MANIFEST
+};
+
+enum class OrderingPolicy {
+    INPUT,
+    CANONICAL
+};
+
+struct NativeResourceLimits {
+    uint64_t max_input_bytes{512ULL * 1024ULL * 1024ULL};
+    uint64_t max_line_bytes{16ULL * 1024ULL * 1024ULL};
+    uint64_t max_metadata_bytes{64ULL * 1024ULL * 1024ULL};
+    uint64_t max_vertices{static_cast<uint64_t>(std::numeric_limits<uint32_t>::max() - 2)};
+    uint64_t max_edges{static_cast<uint64_t>(std::numeric_limits<uint32_t>::max() / 2)};
+    uint64_t max_query_vertices{256ULL};
+    uint64_t max_updates{20000000ULL};
 };
 
 enum class MeasurementStage {
@@ -57,7 +80,25 @@ struct HarnessOptions {
     NeighborMode neighbor_mode{NeighborMode::LEGACY};
     uint64_t max_nlf_memory_mib{DEFAULT_NLF_MEMORY_MIB};
     bool cli_max_nlf_memory_mib_set{false};
+
+    InputMode input_mode{InputMode::UNSPECIFIED};
     std::string workload_path{};
+    std::string data_graph_path{};
+    std::string query_graph_path{};
+    std::string stream_path{};
+    std::string manifest_path{};
+    bool cli_k_set{false};
+    uint32_t cli_k{0};
+    OrderingPolicy ordering_policy{OrderingPolicy::INPUT};
+    bool explicit_ordering_policy{false};
+    bool validate_only{false};
+
+    // Set only by a native test entry point. Managed runs cannot inject faults.
+    size_t test_fault_step{0};
+    std::string test_fault_tag{};
+    NativeResourceLimits resource_limits{};
+    bool explicit_resource_limits{false};
+
     std::string output_path{};
     bool cli_max_work_set{false};
     uint64_t cli_max_work{500000};
@@ -73,6 +114,8 @@ struct HarnessOptions {
 
 const char* execution_purpose_name(ExecutionPurpose purpose) noexcept;
 bool parse_execution_purpose(const std::string& text, ExecutionPurpose& purpose) noexcept;
+const char* ordering_policy_name(OrderingPolicy policy) noexcept;
+bool parse_ordering_policy(const std::string& text, OrderingPolicy& policy) noexcept;
 int run_workload_with_options(
     const HarnessOptions& opts,
     BoundaryObserverFn observer = nullptr,

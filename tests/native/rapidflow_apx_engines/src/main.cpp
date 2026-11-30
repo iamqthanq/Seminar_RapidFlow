@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "harness_runner.h"
+#include "native_input.h"
 #include "p4b_tests.h"
 #include "rapidflow_apx/m2_event_engine.h"
 #include "rapidflow_apx/query_plan.h"
@@ -36,6 +37,29 @@ static bool parse_positive_uint64_exact(const std::string& s, uint64_t& out, std
         err = "Value must be strictly positive (got 0)";
         return false;
     }
+    return true;
+}
+
+static bool parse_nonneg_uint32_exact(const std::string& s, uint32_t& out, std::string& err) {
+    if (s.empty()) {
+        err = "Empty integer string";
+        return false;
+    }
+    for (char c : s) {
+        if (c < '0' || c > '9') {
+            err = "Invalid character in nonnegative uint32: '" + std::string(1, c) + "'";
+            return false;
+        }
+    }
+    uint64_t tmp = 0;
+    const char* start = s.data();
+    const char* end = s.data() + s.size();
+    auto res = std::from_chars(start, end, tmp);
+    if (res.ec != std::errc{} || res.ptr != end || tmp > std::numeric_limits<uint32_t>::max()) {
+        err = "Failed to parse uint32 or overflow";
+        return false;
+    }
+    out = static_cast<uint32_t>(tmp);
     return true;
 }
 
@@ -124,14 +148,31 @@ int main(int argc, char* argv[]) {
 
     bool seen_engine = false;
     bool seen_workload = false;
+    bool seen_data_graph = false;
+    bool seen_query_graph = false;
+    bool seen_stream = false;
+    bool seen_manifest = false;
+    bool seen_k = false;
+    bool seen_ordering_policy = false;
     bool seen_output = false;
+    bool seen_profile_output = false;
     bool seen_max_work = false;
     bool seen_nlf_mode = false;
     bool seen_neighbor_mode = false;
     bool seen_max_nlf_memory_mib = false;
     bool seen_execution_purpose = false;
     bool seen_wall_timeout = false;
+    bool seen_max_input_bytes = false;
+    bool seen_max_line_bytes = false;
+    bool seen_max_metadata_bytes = false;
+    bool seen_max_vertices = false;
+    bool seen_max_edges = false;
+    bool seen_max_query_vertices = false;
+    bool seen_max_updates = false;
 
+    bool repeated_recovery_flag = false;
+    bool seen_explicit_profile = false;
+    bool repeated_profile_flag = false;
     for (int i = 1; i < argc; ++i) {
         std::string arg = argv[i];
         if (arg == "--test-empty-frontier") {
@@ -162,6 +203,81 @@ int main(int argc, char* argv[]) {
             }
             opts.workload_path = argv[++i];
             seen_workload = true;
+        } else if (arg == "--data-graph" || arg == "-d") {
+            if (seen_data_graph || i + 1 >= argc) {
+                std::cerr << "Error: Duplicate or missing --data-graph / -d argument\n";
+                return static_cast<int>(ExitCode::CLI_ARG_ERROR);
+            }
+            opts.data_graph_path = argv[++i];
+            seen_data_graph = true;
+        } else if (arg == "--query-graph" || arg == "-q") {
+            if (seen_query_graph || i + 1 >= argc) {
+                std::cerr << "Error: Duplicate or missing --query-graph / -q argument\n";
+                return static_cast<int>(ExitCode::CLI_ARG_ERROR);
+            }
+            opts.query_graph_path = argv[++i];
+            seen_query_graph = true;
+        } else if (arg == "--stream" || arg == "-u") {
+            if (seen_stream || i + 1 >= argc) {
+                std::cerr << "Error: Duplicate or missing --stream / -u argument\n";
+                return static_cast<int>(ExitCode::CLI_ARG_ERROR);
+            }
+            opts.stream_path = argv[++i];
+            seen_stream = true;
+        } else if (arg == "--manifest") {
+            if (seen_manifest || i + 1 >= argc) {
+                std::cerr << "Error: Duplicate or missing --manifest argument\n";
+                return static_cast<int>(ExitCode::CLI_ARG_ERROR);
+            }
+            opts.manifest_path = argv[++i];
+            seen_manifest = true;
+        } else if (arg == "--k" || arg == "-k") {
+            if (seen_k || i + 1 >= argc) {
+                std::cerr << "Error: Duplicate or missing --k / -k argument\n";
+                return static_cast<int>(ExitCode::CLI_ARG_ERROR);
+            }
+            std::string parse_err;
+            if (!parse_nonneg_uint32_exact(argv[++i], opts.cli_k, parse_err)) {
+                std::cerr << "Error: Invalid --k / -k argument: " << parse_err << "\n";
+                return static_cast<int>(ExitCode::CLI_ARG_ERROR);
+            }
+            opts.cli_k_set = true;
+            seen_k = true;
+        } else if (arg == "--ordering-policy") {
+            if (seen_ordering_policy || i + 1 >= argc) {
+                std::cerr << "Error: Duplicate or missing --ordering-policy argument\n";
+                return static_cast<int>(ExitCode::CLI_ARG_ERROR);
+            }
+            const std::string pol = argv[++i];
+            if (!parse_ordering_policy(pol, opts.ordering_policy)) {
+                std::cerr << "Error: Invalid --ordering-policy '" << pol << "'. Must be 'input' or 'canonical'.\n";
+                return static_cast<int>(ExitCode::CLI_ARG_ERROR);
+            }
+            opts.explicit_ordering_policy = true;
+            seen_ordering_policy = true;
+        } else if (arg == "--validate-only") {
+            if (opts.validate_only) {
+                std::cerr << "Error: Duplicate --validate-only argument\n";
+                return static_cast<int>(ExitCode::CLI_ARG_ERROR);
+            }
+            opts.validate_only = true;
+        } else if (arg == "--test-raw-update-fault") {
+            if (!opts.test_fault_tag.empty() || i + 1 >= argc) {
+                std::cerr << "Error: Duplicate or missing test fault specification\n";
+                return static_cast<int>(ExitCode::CLI_ARG_ERROR);
+            }
+            const std::string spec = argv[++i];
+            const auto separator = spec.find(':');
+            uint32_t step = 0;
+            std::string parse_error;
+            if (separator == std::string::npos
+                || !parse_nonneg_uint32_exact(spec.substr(0, separator), step, parse_error)
+                || spec.substr(separator + 1) != "AFTER_MUTATION") {
+                std::cerr << "Error: Expected test fault STEP:AFTER_MUTATION\n";
+                return static_cast<int>(ExitCode::CLI_ARG_ERROR);
+            }
+            opts.test_fault_step = step;
+            opts.test_fault_tag = "AFTER_MUTATION";
         } else if (arg == "--output") {
             if (seen_output || i + 1 >= argc) {
                 std::cerr << "Error: Duplicate or missing --output argument\n";
@@ -181,7 +297,52 @@ int main(int argc, char* argv[]) {
             }
             opts.cli_max_work_set = true;
             seen_max_work = true;
+        } else if (arg == "--max-input-bytes" || arg == "--max-line-bytes" || arg == "--max-metadata-bytes" ||
+                   arg == "--max-vertices" || arg == "--max-edges" || arg == "--max-query-vertices" ||
+                   arg == "--max-updates") {
+            opts.explicit_resource_limits = true;
+            if (i + 1 >= argc) {
+                std::cerr << "Error: Missing value for " << arg << "\n";
+                return static_cast<int>(ExitCode::CLI_ARG_ERROR);
+            }
+            std::string parse_err;
+            uint64_t val = 0;
+            if (!parse_positive_uint64_exact(argv[++i], val, parse_err)) {
+                std::cerr << "Error: Invalid " << arg << ": " << parse_err << "\n";
+                return static_cast<int>(ExitCode::CLI_ARG_ERROR);
+            }
+            if (arg == "--max-input-bytes") {
+                if (seen_max_input_bytes) { std::cerr << "Error: Duplicate --max-input-bytes\n"; return static_cast<int>(ExitCode::CLI_ARG_ERROR); }
+                seen_max_input_bytes = true;
+                opts.resource_limits.max_input_bytes = val;
+            } else if (arg == "--max-line-bytes") {
+                if (seen_max_line_bytes) { std::cerr << "Error: Duplicate --max-line-bytes\n"; return static_cast<int>(ExitCode::CLI_ARG_ERROR); }
+                seen_max_line_bytes = true;
+                opts.resource_limits.max_line_bytes = val;
+            } else if (arg == "--max-metadata-bytes") {
+                if (seen_max_metadata_bytes) { std::cerr << "Error: Duplicate --max-metadata-bytes\n"; return static_cast<int>(ExitCode::CLI_ARG_ERROR); }
+                seen_max_metadata_bytes = true;
+                opts.resource_limits.max_metadata_bytes = val;
+            } else if (arg == "--max-vertices") {
+                if (seen_max_vertices) { std::cerr << "Error: Duplicate --max-vertices\n"; return static_cast<int>(ExitCode::CLI_ARG_ERROR); }
+                seen_max_vertices = true;
+                opts.resource_limits.max_vertices = val;
+            } else if (arg == "--max-edges") {
+                if (seen_max_edges) { std::cerr << "Error: Duplicate --max-edges\n"; return static_cast<int>(ExitCode::CLI_ARG_ERROR); }
+                seen_max_edges = true;
+                opts.resource_limits.max_edges = val;
+            } else if (arg == "--max-query-vertices") {
+                if (seen_max_query_vertices) { std::cerr << "Error: Duplicate --max-query-vertices\n"; return static_cast<int>(ExitCode::CLI_ARG_ERROR); }
+                seen_max_query_vertices = true;
+                opts.resource_limits.max_query_vertices = val;
+            } else {
+                if (seen_max_updates) { std::cerr << "Error: Duplicate --max-updates\n"; return static_cast<int>(ExitCode::CLI_ARG_ERROR); }
+                seen_max_updates = true;
+                opts.resource_limits.max_updates = val;
+            }
         } else if (arg == "--continue-on-error") {
+            // Legacy CLI accepted repeated flags. Validate Graph's CLI after mode resolution.
+            repeated_recovery_flag |= opts.continue_on_error;
             opts.continue_on_error = true;
         } else if (arg == "--neighbor-mode") {
             if (seen_neighbor_mode) {
@@ -264,21 +425,29 @@ int main(int argc, char* argv[]) {
             }
             opts.wall_timeout_seconds = val;
         } else if (arg == "--profile") {
+            repeated_profile_flag |= seen_explicit_profile;
+            seen_explicit_profile = true;
             opts.profiling_enabled = true;
             opts.profile_flag_seen = true;
         } else if (arg == "--profile-output") {
-            if (i + 1 >= argc) {
-                std::cerr << "Error: Missing argument for --profile-output\n";
+            if (seen_profile_output || i + 1 >= argc) {
+                std::cerr << "Error: Duplicate or missing argument for --profile-output\n";
                 return static_cast<int>(ExitCode::CLI_ARG_ERROR);
             }
             opts.profile_output_path = argv[++i];
             opts.profiling_enabled = true;
             opts.profile_flag_seen = true;
+            seen_profile_output = true;
         } else if (arg == "--help" || arg == "-h") {
-            std::cout << "Usage: rapidflow_apx_native --engine <m1|m2> --workload <INPUT.json> --output <OUTPUT.json> "
+            std::cout << "Usage:\n"
+                      << "  rapidflow_apx_native --engine <m1|m2> --workload <INPUT.json> --output <OUTPUT.json> [OPTIONS]\n"
+                      << "  rapidflow_apx_native --engine <m1|m2> -d <data.graph> -q <query.graph> -u <stream.update> -k <INT> --output <OUTPUT.json> [OPTIONS]\n"
+                      << "  rapidflow_apx_native --engine <m1|m2> --manifest <manifest.json> [-q <query.graph> -k <INT>] --output <OUTPUT.json> [OPTIONS]\n"
+                      << "Options: [--ordering-policy <input|canonical>] [--validate-only] "
                       << "[--execution-purpose <correctness|performance|diagnostic>] [--wall-timeout-seconds <1..60>] "
                       << "[--max-work <N>] [--continue-on-error] [--nlf-mode <none|static|residual>] "
-                      << "[--neighbor-mode <legacy|buffer|merge>] [--max-nlf-memory-mib <MiB>] [--profile] [--profile-output <FILE>]\n";
+                      << "[--neighbor-mode <legacy|buffer|merge>] [--max-nlf-memory-mib <MiB>] [--profile] [--profile-output <FILE>] "
+                      << "[--max-input-bytes <N>] [--max-line-bytes <N>] [--max-metadata-bytes <N>] [--max-vertices <N>] [--max-edges <N>] [--max-query-vertices <N>] [--max-updates <N>]\n";
             return static_cast<int>(ExitCode::SUCCESS);
         } else {
             std::cerr << "Error: Unknown or unsupported option: " << arg << "\n";
@@ -286,8 +455,21 @@ int main(int argc, char* argv[]) {
         }
     }
 
-    if (!seen_workload || !seen_output) {
-        std::cerr << "Error: --workload and --output are required.\n";
+    if (!seen_output) {
+        std::cerr << "Error: --output is required.\n";
+        return static_cast<int>(ExitCode::CLI_ARG_ERROR);
+    }
+    try {
+        opts.input_mode = resolve_and_validate_input_mode(opts);
+        if (!opts.test_fault_tag.empty() && (opts.input_mode != InputMode::RAW_TEXT || opts.validate_only)) {
+            throw NativeCliConflictException("Test fault requires raw matching input");
+        }
+        if (opts.input_mode != InputMode::LEGACY_JSON && (repeated_recovery_flag || repeated_profile_flag)) {
+            throw NativeCliConflictException(repeated_recovery_flag
+                ? "Duplicate --continue-on-error argument" : "Duplicate --profile argument");
+        }
+    } catch (const NativeCliConflictException& ex) {
+        std::cerr << "Error: " << ex.what() << "\n";
         return static_cast<int>(ExitCode::CLI_ARG_ERROR);
     }
 
