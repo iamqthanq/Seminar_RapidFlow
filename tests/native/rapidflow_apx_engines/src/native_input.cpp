@@ -1136,6 +1136,15 @@ InputMode resolve_and_validate_input_mode(const HarnessOptions& opts) {
     }
     const auto& limits = opts.resource_limits;
     const NativeResourceLimits defaults;
+    if (limits.max_input_bytes > defaults.max_input_bytes) {
+        throw NativeCliConflictException("--max-input-bytes exceeds the default admission ceiling");
+    }
+    if (limits.max_line_bytes > defaults.max_line_bytes) {
+        throw NativeCliConflictException("--max-line-bytes exceeds the default admission ceiling");
+    }
+    if (limits.max_metadata_bytes > defaults.max_metadata_bytes) {
+        throw NativeCliConflictException("--max-metadata-bytes exceeds the default admission ceiling");
+    }
     if (limits.max_vertices > defaults.max_vertices || limits.max_edges > defaults.max_edges
         || limits.max_query_vertices > defaults.max_query_vertices || limits.max_updates > defaults.max_updates) {
         throw NativeCliConflictException("Graph count limit exceeds the supported default admission ceiling");
