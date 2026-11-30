@@ -52,7 +52,7 @@ public:
         ApxTupleSink& sink,
         const ApxQueryPlan& query_plan,
         EngineType engine_type = EngineType::M2,
-        uint64_t max_work = 500000,
+        std::optional<uint64_t> max_work = 500000,
         NlfMode nlf_mode = NlfMode::NONE,
         size_t max_nlf_memory_bytes = 0,
         NeighborMode neighbor_mode = NeighborMode::LEGACY
@@ -102,7 +102,7 @@ private:
     ApxTupleSink& sink_;
     const ApxQueryPlan& query_plan_;
     EngineType engine_type_;
-    uint64_t max_work_;
+    std::optional<uint64_t> max_work_;
     NlfMode requested_nlf_mode_{NlfMode::NONE};
     NlfMode effective_nlf_mode_{NlfMode::NONE};
     NeighborMode neighbor_mode_{NeighborMode::LEGACY};

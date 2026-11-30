@@ -161,14 +161,10 @@ int main(int argc, char* argv[]) {
     bool seen_neighbor_mode = false;
     bool seen_max_nlf_memory_mib = false;
     bool seen_execution_purpose = false;
-    bool seen_wall_timeout = false;
-    bool seen_max_input_bytes = false;
-    bool seen_max_line_bytes = false;
-    bool seen_max_metadata_bytes = false;
+    bool seen_policy = false;
     bool seen_max_vertices = false;
     bool seen_max_edges = false;
     bool seen_max_query_vertices = false;
-    bool seen_max_updates = false;
 
     bool repeated_recovery_flag = false;
     bool seen_explicit_profile = false;
@@ -285,18 +281,47 @@ int main(int argc, char* argv[]) {
             }
             opts.output_path = argv[++i];
             seen_output = true;
-        } else if (arg == "--max-work") {
-            if (seen_max_work || i + 1 >= argc) {
-                std::cerr << "Error: Duplicate or missing --max-work argument\n";
+        } else if (arg == "--resource-policy") {
+            if (seen_policy || i + 1 >= argc) {
+                std::cerr << "Error: Duplicate or missing --resource-policy argument\n";
                 return static_cast<int>(ExitCode::CLI_ARG_ERROR);
             }
+            seen_policy = true;
+            const std::string value = argv[++i];
+            if (value == "full") {
+                opts.resource_policy = ResourcePolicy::FULL;
+            } else if (value != "bounded") {
+                std::cerr << "Error: --resource-policy must be bounded or full\n";
+                return static_cast<int>(ExitCode::CLI_ARG_ERROR);
+            }
+        } else if (arg == "--memory-limit-mib" || arg == "--wall-timeout-seconds" || arg == "--max-work") {
+            const bool memory = arg == "--memory-limit-mib";
+            const bool timeout = arg == "--wall-timeout-seconds";
+            bool& seen = memory ? opts.memory_limit_set : (timeout ? opts.wall_timeout_set : seen_max_work);
+            if (seen || i + 1 >= argc) {
+                std::cerr << "Error: Duplicate or missing " << arg << " argument\n";
+                return static_cast<int>(ExitCode::CLI_ARG_ERROR);
+            }
+            seen = true;
+            const std::string value = argv[++i];
+            if (value == (timeout ? "none" : "unlimited")) {
+                if (!memory && !timeout) opts.cli_work_unlimited = true;
+                continue;
+            }
+            uint64_t finite = 0;
             std::string parse_err;
-            if (!parse_positive_uint64_exact(argv[++i], opts.cli_max_work, parse_err)) {
-                std::cerr << "Error: Invalid --max-work argument: " << parse_err << "\n";
+            if (!parse_positive_uint64_exact(value, finite, parse_err)) {
+                std::cerr << "Error: Invalid " << arg << ": " << parse_err << "\n";
                 return static_cast<int>(ExitCode::CLI_ARG_ERROR);
             }
-            opts.cli_max_work_set = true;
-            seen_max_work = true;
+            if (memory) {
+                opts.memory_limit_mib = finite;
+            } else if (timeout) {
+                opts.wall_timeout_seconds = finite;
+            } else {
+                opts.cli_max_work = finite;
+                opts.cli_max_work_set = true;
+            }
         } else if (arg == "--max-input-bytes" || arg == "--max-line-bytes" || arg == "--max-metadata-bytes" ||
                    arg == "--max-vertices" || arg == "--max-edges" || arg == "--max-query-vertices" ||
                    arg == "--max-updates") {
@@ -312,16 +337,16 @@ int main(int argc, char* argv[]) {
                 return static_cast<int>(ExitCode::CLI_ARG_ERROR);
             }
             if (arg == "--max-input-bytes") {
-                if (seen_max_input_bytes) { std::cerr << "Error: Duplicate --max-input-bytes\n"; return static_cast<int>(ExitCode::CLI_ARG_ERROR); }
-                seen_max_input_bytes = true;
+                if (opts.max_input_bytes_set) { std::cerr << "Error: Duplicate --max-input-bytes\n"; return static_cast<int>(ExitCode::CLI_ARG_ERROR); }
+                opts.max_input_bytes_set = true;
                 opts.resource_limits.max_input_bytes = val;
             } else if (arg == "--max-line-bytes") {
-                if (seen_max_line_bytes) { std::cerr << "Error: Duplicate --max-line-bytes\n"; return static_cast<int>(ExitCode::CLI_ARG_ERROR); }
-                seen_max_line_bytes = true;
+                if (opts.max_line_bytes_set) { std::cerr << "Error: Duplicate --max-line-bytes\n"; return static_cast<int>(ExitCode::CLI_ARG_ERROR); }
+                opts.max_line_bytes_set = true;
                 opts.resource_limits.max_line_bytes = val;
             } else if (arg == "--max-metadata-bytes") {
-                if (seen_max_metadata_bytes) { std::cerr << "Error: Duplicate --max-metadata-bytes\n"; return static_cast<int>(ExitCode::CLI_ARG_ERROR); }
-                seen_max_metadata_bytes = true;
+                if (opts.max_metadata_bytes_set) { std::cerr << "Error: Duplicate --max-metadata-bytes\n"; return static_cast<int>(ExitCode::CLI_ARG_ERROR); }
+                opts.max_metadata_bytes_set = true;
                 opts.resource_limits.max_metadata_bytes = val;
             } else if (arg == "--max-vertices") {
                 if (seen_max_vertices) { std::cerr << "Error: Duplicate --max-vertices\n"; return static_cast<int>(ExitCode::CLI_ARG_ERROR); }
@@ -336,8 +361,8 @@ int main(int argc, char* argv[]) {
                 seen_max_query_vertices = true;
                 opts.resource_limits.max_query_vertices = val;
             } else {
-                if (seen_max_updates) { std::cerr << "Error: Duplicate --max-updates\n"; return static_cast<int>(ExitCode::CLI_ARG_ERROR); }
-                seen_max_updates = true;
+                if (opts.max_updates_set) { std::cerr << "Error: Duplicate --max-updates\n"; return static_cast<int>(ExitCode::CLI_ARG_ERROR); }
+                opts.max_updates_set = true;
                 opts.resource_limits.max_updates = val;
             }
         } else if (arg == "--continue-on-error") {
@@ -411,19 +436,6 @@ int main(int argc, char* argv[]) {
                 std::cerr << "Error: Invalid --execution-purpose '" << ptxt << "'. Must be 'correctness', 'performance', or 'diagnostic'.\n";
                 return static_cast<int>(ExitCode::CLI_ARG_ERROR);
             }
-        } else if (arg == "--wall-timeout-seconds") {
-            if (seen_wall_timeout || i + 1 >= argc) {
-                std::cerr << "Error: Duplicate or missing --wall-timeout-seconds argument\n";
-                return static_cast<int>(ExitCode::CLI_ARG_ERROR);
-            }
-            seen_wall_timeout = true;
-            std::string parse_err;
-            uint64_t val = 0;
-            if (!parse_positive_uint64_exact(argv[++i], val, parse_err) || val > 60) {
-                std::cerr << "Error: Invalid --wall-timeout-seconds (expected integer 1..60)\n";
-                return static_cast<int>(ExitCode::CLI_ARG_ERROR);
-            }
-            opts.wall_timeout_seconds = val;
         } else if (arg == "--profile") {
             repeated_profile_flag |= seen_explicit_profile;
             seen_explicit_profile = true;
@@ -444,10 +456,14 @@ int main(int argc, char* argv[]) {
                       << "  rapidflow_apx_native --engine <m1|m2> -d <data.graph> -q <query.graph> -u <stream.update> -k <INT> --output <OUTPUT.json> [OPTIONS]\n"
                       << "  rapidflow_apx_native --engine <m1|m2> --manifest <manifest.json> [-q <query.graph> -k <INT>] --output <OUTPUT.json> [OPTIONS]\n"
                       << "Options: [--ordering-policy <input|canonical>] [--validate-only] "
-                      << "[--execution-purpose <correctness|performance|diagnostic>] [--wall-timeout-seconds <1..60>] "
-                      << "[--max-work <N>] [--continue-on-error] [--nlf-mode <none|static|residual>] "
+                      << "[--execution-purpose <correctness|performance|diagnostic>] [--resource-policy <bounded|full>] "
+                      << "[--memory-limit-mib <N|unlimited>] [--wall-timeout-seconds <N|none>] "
+                      << "[--max-work <N|unlimited>] [--continue-on-error] [--nlf-mode <none|static|residual>] "
                       << "[--neighbor-mode <legacy|buffer|merge>] [--max-nlf-memory-mib <MiB>] [--profile] [--profile-output <FILE>] "
                       << "[--max-input-bytes <N>] [--max-line-bytes <N>] [--max-metadata-bytes <N>] [--max-vertices <N>] [--max-edges <N>] [--max-query-vertices <N>] [--max-updates <N>]\n";
+            std::cout << "bounded (default): 512 MiB address space, 30 s timeout (1..60), 500000 work cap.\n"
+                      << "full: no added memory, timer or canonical work cap unless requested; inherited OS\n"
+                      << "and explicit workload limits still apply. Memory options and unlimited/none require full.\n";
             return static_cast<int>(ExitCode::SUCCESS);
         } else {
             std::cerr << "Error: Unknown or unsupported option: " << arg << "\n";

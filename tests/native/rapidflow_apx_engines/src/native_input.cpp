@@ -151,7 +151,7 @@ void read_regular_file_bytes_and_sha256(
         }
         if (n == 0) break;
         const size_t chunk = static_cast<size_t>(n);
-        if (total_read + chunk > max_bytes) {
+        if (chunk > max_bytes - total_read) {
             throw NativeResourceLimitException("File exceeds byte limit while reading: " + path);
         }
         total_read += chunk;
@@ -209,7 +209,7 @@ void stream_regular_file_lines_hashed(
         }
         if (n == 0) break;
         const size_t chunk = static_cast<size_t>(n);
-        if (total_read + chunk > max_bytes) {
+        if (chunk > max_bytes - total_read) {
             throw NativeResourceLimitException("File exceeds byte limit while reading: " + path);
         }
         total_read += chunk;
@@ -222,7 +222,7 @@ void stream_regular_file_lines_hashed(
             }
             if (buf[i] == '\n') {
                 const size_t seg_len = i - start;
-                if (line.size() + seg_len > max_line_bytes) {
+                if (seg_len > max_line_bytes - line.size()) {
                     throw NativeResourceLimitException(path + ": line exceeds max_line_bytes limit");
                 }
                 line.append(buf + start, seg_len);
@@ -232,7 +232,7 @@ void stream_regular_file_lines_hashed(
         }
         if (start < chunk) {
             const size_t seg_len = chunk - start;
-            if (line.size() + seg_len > max_line_bytes) {
+            if (seg_len > max_line_bytes - line.size()) {
                 throw NativeResourceLimitException(path + ": line exceeds max_line_bytes limit");
             }
             line.append(buf + start, seg_len);
@@ -1111,6 +1111,54 @@ json::Value parse_json_strict_unique(const std::string& src, const std::string& 
     return parser.parse_root();
 }
 
+NativeResourceLimits resolve_native_admission(const HarnessOptions& opts) {
+    auto limits = opts.resource_limits;
+    const NativeResourceLimits defaults;
+    if (opts.resource_policy == ResourcePolicy::FULL) {
+        // SHA-256 encodes the input length in bits. File offsets, line indices
+        // and materialized metadata must also fit their storage types.
+        const uint64_t file_cap = std::min({
+            static_cast<uint64_t>(std::numeric_limits<off_t>::max()),
+            static_cast<uint64_t>(std::numeric_limits<size_t>::max()),
+            std::numeric_limits<uint64_t>::max() / 8
+        });
+        const uint64_t string_cap = std::min(file_cap, static_cast<uint64_t>(std::string{}.max_size()));
+        const uint64_t update_cap = std::min(
+            static_cast<uint64_t>(std::numeric_limits<uint32_t>::max()),
+            static_cast<uint64_t>(std::vector<CommonUpdateRecord>{}.max_size())
+        );
+        const auto resolve_limit = [](uint64_t requested, bool specified, uint64_t cap, const char* flag) {
+            if (!specified) return cap;
+            if (requested > cap) {
+                throw NativeCliConflictException(std::string(flag) + " exceeds the native representation limit");
+            }
+            return requested;
+        };
+        limits.max_input_bytes = resolve_limit(limits.max_input_bytes, opts.max_input_bytes_set, file_cap, "--max-input-bytes");
+        limits.max_line_bytes = resolve_limit(limits.max_line_bytes, opts.max_line_bytes_set, string_cap, "--max-line-bytes");
+        limits.max_metadata_bytes = resolve_limit(limits.max_metadata_bytes, opts.max_metadata_bytes_set, string_cap, "--max-metadata-bytes");
+        limits.max_updates = resolve_limit(limits.max_updates, opts.max_updates_set, update_cap, "--max-updates");
+    } else {
+        if (limits.max_input_bytes > defaults.max_input_bytes) {
+            throw NativeCliConflictException("--max-input-bytes exceeds the default admission ceiling");
+        }
+        if (limits.max_line_bytes > defaults.max_line_bytes) {
+            throw NativeCliConflictException("--max-line-bytes exceeds the default admission ceiling");
+        }
+        if (limits.max_metadata_bytes > defaults.max_metadata_bytes) {
+            throw NativeCliConflictException("--max-metadata-bytes exceeds the default admission ceiling");
+        }
+        if (limits.max_updates > defaults.max_updates) {
+            throw NativeCliConflictException("Graph count limit exceeds the supported default admission ceiling");
+        }
+    }
+    if (limits.max_vertices > defaults.max_vertices || limits.max_edges > defaults.max_edges
+        || limits.max_query_vertices > defaults.max_query_vertices) {
+        throw NativeCliConflictException("Graph count limit exceeds the supported default admission ceiling");
+    }
+    return limits;
+}
+
 InputMode resolve_and_validate_input_mode(const HarnessOptions& opts) {
     if (opts.input_mode != InputMode::UNSPECIFIED) {
         return opts.input_mode;
@@ -1133,21 +1181,6 @@ InputMode resolve_and_validate_input_mode(const HarnessOptions& opts) {
             throw NativeCliConflictException("Ordering policy and validate-only are available for graph input only");
         }
         return InputMode::LEGACY_JSON;
-    }
-    const auto& limits = opts.resource_limits;
-    const NativeResourceLimits defaults;
-    if (limits.max_input_bytes > defaults.max_input_bytes) {
-        throw NativeCliConflictException("--max-input-bytes exceeds the default admission ceiling");
-    }
-    if (limits.max_line_bytes > defaults.max_line_bytes) {
-        throw NativeCliConflictException("--max-line-bytes exceeds the default admission ceiling");
-    }
-    if (limits.max_metadata_bytes > defaults.max_metadata_bytes) {
-        throw NativeCliConflictException("--max-metadata-bytes exceeds the default admission ceiling");
-    }
-    if (limits.max_vertices > defaults.max_vertices || limits.max_edges > defaults.max_edges
-        || limits.max_query_vertices > defaults.max_query_vertices || limits.max_updates > defaults.max_updates) {
-        throw NativeCliConflictException("Graph count limit exceeds the supported default admission ceiling");
     }
     if (has_man) {
         if (has_d || has_u) {

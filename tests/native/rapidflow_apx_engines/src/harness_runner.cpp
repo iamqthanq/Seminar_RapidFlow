@@ -351,14 +351,154 @@ json::Value typed_label_to_json(const TypedLabel& lbl) {
     return json::Value(lbl.str_val);
 }
 
-void apply_process_caps(uint64_t wall_timeout_seconds) {
-    struct rlimit rl;
-    rl.rlim_cur = 512ULL * 1024ULL * 1024ULL;
-    rl.rlim_max = 512ULL * 1024ULL * 1024ULL;
-    if (setrlimit(RLIMIT_AS, &rl) != 0) {
-        throw std::runtime_error("Failed to set RLIMIT_AS address space limit: " + std::string(strerror(errno)));
+constexpr uint64_t CANONICAL_MAX_WORK_CAP = 500000;
+constexpr uint64_t MIB = 1024 * 1024;
+constexpr uint64_t BOUNDED_MEMORY_BYTES = 512 * MIB;
+constexpr unsigned int BOUNDED_TIMEOUT_SECONDS = 30;
+
+using ResourceLimit = std::optional<uint64_t>;
+
+struct ResolvedResources {
+    bool full{false};
+    ResourceLimit memory_bytes;
+    ResourceLimit timeout_seconds;
+    ResourceLimit cli_work;
+    ResourceLimit workload_work;
+    ResourceLimit effective_work;
+    bool workload_constraint_known{false};
+    rlimit inherited_memory{};
+    rlim_t effective_memory{RLIM_INFINITY};
+
+    void resolve_work(ResourceLimit workload) noexcept {
+        workload_work = workload;
+        effective_work = full ? cli_work : ResourceLimit{CANONICAL_MAX_WORK_CAP};
+        if (!full && cli_work) effective_work = std::min(*effective_work, *cli_work);
+        if (workload && (!effective_work || *workload < *effective_work)) {
+            effective_work = workload;
+        }
     }
-    alarm(static_cast<unsigned int>(wall_timeout_seconds));
+};
+
+ResolvedResources resolve_resources(const HarnessOptions& opts) {
+    ResolvedResources resources;
+    resources.full = opts.resource_policy == ResourcePolicy::FULL;
+    if (!resources.full) {
+        if (opts.memory_limit_set || (opts.wall_timeout_set && !opts.wall_timeout_seconds)
+            || opts.cli_work_unlimited) {
+            throw NativeCliConflictException("Memory options, timeout none and unlimited work require --resource-policy full");
+        }
+        resources.memory_bytes = BOUNDED_MEMORY_BYTES;
+        resources.timeout_seconds = opts.wall_timeout_seconds.value_or(BOUNDED_TIMEOUT_SECONDS);
+        if (*resources.timeout_seconds == 0 || *resources.timeout_seconds > 60) {
+            throw NativeCliConflictException("--wall-timeout-seconds must be in range 1..60");
+        }
+    } else {
+        if (opts.memory_limit_mib) {
+            const auto max_rlim = std::min<uint64_t>(std::numeric_limits<rlim_t>::max(), RLIM_INFINITY - 1);
+            if (*opts.memory_limit_mib == 0 || *opts.memory_limit_mib > max_rlim / MIB) {
+                throw NativeCliConflictException("--memory-limit-mib exceeds the representable finite address-space range");
+            }
+            resources.memory_bytes = *opts.memory_limit_mib * MIB;
+        }
+        resources.timeout_seconds = opts.wall_timeout_seconds;
+        if (resources.timeout_seconds && (*resources.timeout_seconds == 0 ||
+            *resources.timeout_seconds > std::numeric_limits<unsigned int>::max())) {
+            throw NativeCliConflictException("--wall-timeout-seconds exceeds the representable alarm range");
+        }
+    }
+    if (opts.cli_max_work_set) resources.cli_work = opts.cli_max_work;
+    resources.resolve_work(std::nullopt);
+    return resources;
+}
+
+void apply_process_caps(ResolvedResources& resources, bool apply_limits) {
+    if (resources.full) {
+        if (getrlimit(RLIMIT_AS, &resources.inherited_memory) != 0) {
+            throw std::runtime_error("Failed to read RLIMIT_AS: " + std::string(strerror(errno)));
+        }
+        resources.effective_memory = resources.inherited_memory.rlim_cur;
+    }
+    if (!apply_limits) {
+        resources.timeout_seconds.reset();
+        return;
+    }
+    if (resources.memory_bytes) {
+        const auto requested = static_cast<rlim_t>(*resources.memory_bytes);
+        const rlimit target = resources.full
+            ? rlimit{std::min(resources.inherited_memory.rlim_cur, requested), resources.inherited_memory.rlim_max}
+            : rlimit{requested, requested};
+        if ((!resources.full || target.rlim_cur < resources.inherited_memory.rlim_cur)
+            && setrlimit(RLIMIT_AS, &target) != 0) {
+            throw std::runtime_error("Failed to set RLIMIT_AS address space limit: " + std::string(strerror(errno)));
+        }
+        resources.effective_memory = target.rlim_cur;
+    }
+    if (resources.timeout_seconds) alarm(static_cast<unsigned int>(*resources.timeout_seconds));
+}
+
+json::Value unsigned_json(uint64_t value) {
+    if (value > static_cast<uint64_t>(std::numeric_limits<int64_t>::max())) {
+        return json::Value(std::to_string(value));
+    }
+    return json::Value(static_cast<int64_t>(value));
+}
+
+json::Value counter_json(DiagnosticCounter value) {
+    return value.overflowed() ? json::Value("overflow") : unsigned_json(value);
+}
+
+json::Value limit_json(ResourceLimit limit, const char* disabled) {
+    return limit ? unsigned_json(*limit) : json::Value(disabled);
+}
+
+json::Value requested_limit_json(ResourceLimit limit, bool explicitly_disabled, const char* disabled) {
+    return explicitly_disabled ? limit_json(limit, disabled) : (limit ? unsigned_json(*limit) : json::Value());
+}
+
+json::Value report_work_budget(const ResolvedResources& resources, const HarnessOptions& opts) {
+    json::Value work = json::Value::make_object();
+    if (!resources.full) {
+        work["default_limit"] = unsigned_json(CANONICAL_MAX_WORK_CAP);
+        work["canonical_cap"] = unsigned_json(CANONICAL_MAX_WORK_CAP);
+        work["workload_requested_limit"] = unsigned_json(resources.workload_work.value_or(CANONICAL_MAX_WORK_CAP));
+        work["cli_requested_limit"] = unsigned_json(resources.cli_work.value_or(CANONICAL_MAX_WORK_CAP));
+    } else {
+        work["default_limit"] = json::Value("unlimited");
+        work["canonical_cap"] = json::Value("unlimited");
+        work["workload_requested_limit"] = requested_limit_json(resources.workload_work, false, "unlimited");
+        work["workload_constraint_known"] = json::Value(resources.workload_constraint_known);
+        work["cli_requested_limit"] = requested_limit_json(resources.cli_work, opts.cli_work_unlimited, "unlimited");
+    }
+    work["effective_limit"] = resources.full && !resources.workload_constraint_known
+        ? json::Value() : limit_json(resources.effective_work, "unlimited");
+    return work;
+}
+
+json::Value report_full_resources(const ResolvedResources& resources, const HarnessOptions& opts, bool legacy_json) {
+    const auto rlim_json = [](rlim_t value) {
+        return value == RLIM_INFINITY ? json::Value("unlimited") : unsigned_json(value);
+    };
+    json::Value detail = json::Value::make_object();
+    detail["name"] = json::Value("full");
+    detail["requested_memory_limit_mib"] = requested_limit_json(opts.memory_limit_mib, opts.memory_limit_set, "unlimited");
+    detail["inherited_address_space_soft_limit_bytes"] = rlim_json(resources.inherited_memory.rlim_cur);
+    detail["inherited_address_space_hard_limit_bytes"] = rlim_json(resources.inherited_memory.rlim_max);
+    detail["effective_address_space_limit_bytes"] = rlim_json(resources.effective_memory);
+    detail["requested_wall_timeout_seconds"] = requested_limit_json(opts.wall_timeout_seconds, opts.wall_timeout_set, "none");
+    detail["effective_wall_timeout_seconds"] = limit_json(resources.timeout_seconds, "none");
+    if (!legacy_json) {
+        const auto& limits = opts.resource_limits;
+        json::Value admission = json::Value::make_object();
+        admission["max_input_bytes"] = unsigned_json(limits.max_input_bytes);
+        admission["max_line_bytes"] = unsigned_json(limits.max_line_bytes);
+        admission["max_metadata_bytes"] = unsigned_json(limits.max_metadata_bytes);
+        admission["max_vertices"] = unsigned_json(limits.max_vertices);
+        admission["max_edges"] = unsigned_json(limits.max_edges);
+        admission["max_query_vertices"] = unsigned_json(limits.max_query_vertices);
+        admission["max_updates"] = unsigned_json(limits.max_updates);
+        detail["native_input_admission"] = std::move(admission);
+    }
+    return detail;
 }
 
 json::Value build_graph_state_json(const ApxAuthoritativeGraph& graph, const ApxTypedCodec& codec) {
@@ -469,58 +609,58 @@ const char* neighbor_mode_name(NeighborMode mode) noexcept {
 }
 
 void add_neighbor_counters(json::Value& out, const EngineCounters& counters) {
-    out["neighbor_buffer_retrieval_calls"] = json::Value(counters.neighbor_buffer_retrieval_calls);
-    out["neighbor_buffer_growth_calls"] = json::Value(counters.neighbor_buffer_growth_calls);
-    out["neighbor_buffer_no_growth_calls"] = json::Value(counters.neighbor_buffer_no_growth_calls);
-    out["neighbor_merge_retrieval_calls"] = json::Value(counters.neighbor_merge_retrieval_calls);
-    out["neighbor_merge_linear_calls"] = json::Value(counters.neighbor_merge_linear_calls);
-    out["neighbor_merge_fast_path_calls"] = json::Value(counters.neighbor_merge_fast_path_calls);
-    out["neighbor_merge_fallback_calls"] = json::Value(counters.neighbor_merge_fallback_calls);
+    out["neighbor_buffer_retrieval_calls"] = counter_json(counters.neighbor_buffer_retrieval_calls);
+    out["neighbor_buffer_growth_calls"] = counter_json(counters.neighbor_buffer_growth_calls);
+    out["neighbor_buffer_no_growth_calls"] = counter_json(counters.neighbor_buffer_no_growth_calls);
+    out["neighbor_merge_retrieval_calls"] = counter_json(counters.neighbor_merge_retrieval_calls);
+    out["neighbor_merge_linear_calls"] = counter_json(counters.neighbor_merge_linear_calls);
+    out["neighbor_merge_fast_path_calls"] = counter_json(counters.neighbor_merge_fast_path_calls);
+    out["neighbor_merge_fallback_calls"] = counter_json(counters.neighbor_merge_fallback_calls);
 }
 
 void add_residual_counters(json::Value& out, const EngineCounters& counters) {
-    out["nlf_residual_checks"] = json::Value(counters.nlf_residual_checks);
-    out["nlf_residual_pruned"] = json::Value(counters.nlf_residual_pruned);
-    out["nlf_residual_anchor_checks"] = json::Value(counters.nlf_residual_anchor_checks);
-    out["nlf_residual_anchor_pruned"] = json::Value(counters.nlf_residual_anchor_pruned);
-    out["nlf_residual_signature_lookups"] = json::Value(counters.nlf_residual_signature_lookups);
-    out["nlf_residual_missing_commits"] = json::Value(counters.nlf_residual_missing_commits);
-    out["nlf_residual_missing_undos"] = json::Value(counters.nlf_residual_missing_undos);
+    out["nlf_residual_checks"] = counter_json(counters.nlf_residual_checks);
+    out["nlf_residual_pruned"] = counter_json(counters.nlf_residual_pruned);
+    out["nlf_residual_anchor_checks"] = counter_json(counters.nlf_residual_anchor_checks);
+    out["nlf_residual_anchor_pruned"] = counter_json(counters.nlf_residual_anchor_pruned);
+    out["nlf_residual_signature_lookups"] = counter_json(counters.nlf_residual_signature_lookups);
+    out["nlf_residual_missing_commits"] = counter_json(counters.nlf_residual_missing_commits);
+    out["nlf_residual_missing_undos"] = counter_json(counters.nlf_residual_missing_undos);
 }
 
 void populate_counters_json(json::Value& cnt_json, const EngineCounters& c, EngineType engine_type) {
-    cnt_json["work_units"] = json::Value(c.work_units);
-    cnt_json["max_work"] = json::Value(c.max_work);
-    cnt_json["dfs_states"] = json::Value(c.dfs_states);
-    cnt_json["candidate_evaluations"] = json::Value(c.candidate_evaluations);
-    cnt_json["candidate_extensions"] = json::Value(c.candidate_extensions);
-    cnt_json["edge_lookups"] = json::Value(c.edge_lookups);
-    cnt_json["vertex_label_checks"] = json::Value(c.vertex_label_checks);
-    cnt_json["anchors_started"] = json::Value(c.anchors_started);
-    cnt_json["raw_emissions"] = json::Value(c.raw_emissions);
-    cnt_json["unique_emissions"] = json::Value(c.unique_emissions);
-    cnt_json["committed_emissions"] = json::Value(c.committed_emissions);
-    cnt_json["discarded_emissions"] = json::Value(c.discarded_emissions);
+    cnt_json["work_units"] = counter_json(c.work_units);
+    cnt_json["max_work"] = limit_json(c.max_work, "unlimited");
+    cnt_json["dfs_states"] = counter_json(c.dfs_states);
+    cnt_json["candidate_evaluations"] = counter_json(c.candidate_evaluations);
+    cnt_json["candidate_extensions"] = counter_json(c.candidate_extensions);
+    cnt_json["edge_lookups"] = counter_json(c.edge_lookups);
+    cnt_json["vertex_label_checks"] = counter_json(c.vertex_label_checks);
+    cnt_json["anchors_started"] = counter_json(c.anchors_started);
+    cnt_json["raw_emissions"] = counter_json(c.raw_emissions);
+    cnt_json["unique_emissions"] = counter_json(c.unique_emissions);
+    cnt_json["committed_emissions"] = counter_json(c.committed_emissions);
+    cnt_json["discarded_emissions"] = counter_json(c.discarded_emissions);
     if (engine_type == EngineType::M1) {
-        cnt_json["variants_started"] = json::Value(c.variants_started);
-        cnt_json["raw_exact_results"] = json::Value(c.raw_exact_results);
-        cnt_json["missing_set_rejections"] = json::Value(c.missing_set_rejections);
+        cnt_json["variants_started"] = counter_json(c.variants_started);
+        cnt_json["raw_exact_results"] = counter_json(c.raw_exact_results);
+        cnt_json["missing_set_rejections"] = counter_json(c.missing_set_rejections);
     } else {
-        cnt_json["edge_decisions"] = json::Value(c.edge_decisions);
-        cnt_json["missing_branches"] = json::Value(c.missing_branches);
-        cnt_json["commitment_checks"] = json::Value(c.commitment_checks);
-        cnt_json["commitment_rejections"] = json::Value(c.commitment_rejections);
+        cnt_json["edge_decisions"] = counter_json(c.edge_decisions);
+        cnt_json["missing_branches"] = counter_json(c.missing_branches);
+        cnt_json["commitment_checks"] = counter_json(c.commitment_checks);
+        cnt_json["commitment_rejections"] = counter_json(c.commitment_rejections);
     }
     add_neighbor_counters(cnt_json, c);
     add_residual_counters(cnt_json, c);
-    cnt_json["nlf_static_checks"] = json::Value(c.nlf_static_checks);
-    cnt_json["nlf_static_pruned"] = json::Value(c.nlf_static_pruned);
-    cnt_json["nlf_signature_lookups"] = json::Value(c.nlf_signature_lookups);
-    cnt_json["nlf_anchor_checks"] = json::Value(c.nlf_anchor_checks);
-    cnt_json["nlf_anchor_pruned"] = json::Value(c.nlf_anchor_pruned);
-    cnt_json["nlf_index_cell_updates"] = json::Value(c.nlf_index_cell_updates);
-    cnt_json["nlf_index_rollback_cells"] = json::Value(c.nlf_index_rollback_cells);
-    cnt_json["nlf_index_initialization_cells"] = json::Value(c.nlf_index_initialization_cells);
+    cnt_json["nlf_static_checks"] = counter_json(c.nlf_static_checks);
+    cnt_json["nlf_static_pruned"] = counter_json(c.nlf_static_pruned);
+    cnt_json["nlf_signature_lookups"] = counter_json(c.nlf_signature_lookups);
+    cnt_json["nlf_anchor_checks"] = counter_json(c.nlf_anchor_checks);
+    cnt_json["nlf_anchor_pruned"] = counter_json(c.nlf_anchor_pruned);
+    cnt_json["nlf_index_cell_updates"] = counter_json(c.nlf_index_cell_updates);
+    cnt_json["nlf_index_rollback_cells"] = counter_json(c.nlf_index_rollback_cells);
+    cnt_json["nlf_index_initialization_cells"] = counter_json(c.nlf_index_initialization_cells);
 }
 
 struct RetainedStepOutcome {
@@ -590,10 +730,11 @@ void attach_measurement_metadata(
 } // namespace
 
 int run_workload_with_options(
-    const HarnessOptions& opts,
+    const HarnessOptions& requested_opts,
     BoundaryObserverFn observer,
     void* observer_ctx
 ) {
+    HarnessOptions opts = requested_opts;
     if (opts.output_path.empty()) {
         std::cerr << "Error: --output is required.\n";
         return static_cast<int>(ExitCode::CLI_ARG_ERROR);
@@ -602,14 +743,14 @@ int run_workload_with_options(
         std::cerr << "Error: --profile-output path cannot be identical to --output path\n";
         return static_cast<int>(ExitCode::CLI_ARG_ERROR);
     }
-    if (opts.wall_timeout_seconds == 0 || opts.wall_timeout_seconds > 60) {
-        std::cerr << "Error: --wall-timeout-seconds must be in range 1..60\n";
-        return static_cast<int>(ExitCode::CLI_ARG_ERROR);
-    }
-
     InputMode input_mode;
+    ResolvedResources resources;
     try {
+        resources = resolve_resources(opts);
         input_mode = resolve_and_validate_input_mode(opts);
+        if (input_mode != InputMode::LEGACY_JSON) {
+            opts.resource_limits = resolve_native_admission(opts);
+        }
     } catch (const NativeCliConflictException& e) {
         std::cerr << "Error: " << e.what() << "\n";
         return static_cast<int>(ExitCode::CLI_ARG_ERROR);
@@ -652,13 +793,11 @@ int run_workload_with_options(
         deep_diagnostics_enabled = true;
     }
 
-    if (opts.apply_process_limits) {
-        try {
-            apply_process_caps(opts.wall_timeout_seconds);
-        } catch (const std::exception& e) {
-            std::cerr << "Resource containment error: " << e.what() << "\n";
-            return static_cast<int>(ExitCode::RESOURCE_LIMIT_ERROR);
-        }
+    try {
+        apply_process_caps(resources, opts.apply_process_limits);
+    } catch (const std::exception& e) {
+        std::cerr << "Resource containment error: " << e.what() << "\n";
+        return static_cast<int>(ExitCode::RESOURCE_LIMIT_ERROR);
     }
 
     RunProfiling run_profiling;
@@ -676,7 +815,12 @@ int run_workload_with_options(
             std::cerr << "Error: Cannot open workload file: " << opts.workload_path << "\n";
             return static_cast<int>(ExitCode::IO_ERROR);
         }
-        input_src.assign(std::istreambuf_iterator<char>(in_file), std::istreambuf_iterator<char>());
+        try {
+            input_src.assign(std::istreambuf_iterator<char>(in_file), std::istreambuf_iterator<char>());
+        } catch (const std::bad_alloc&) {
+            std::cerr << "RESOURCE_LIMIT_ERROR: unable to read workload within available address space\n";
+            return static_cast<int>(ExitCode::RESOURCE_LIMIT_ERROR);
+        }
         input_sha256 = compute_sha256_hex(input_src);
     }
 
@@ -694,7 +838,6 @@ int run_workload_with_options(
     root_out["error_message"] = json::Value("");
     root_out["steps"] = json::Value::make_array();
 
-    const uint64_t CANONICAL_MAX_WORK_CAP = 500000ULL;
 
     json::Value exec_init = json::Value::make_object();
     exec_init["total_steps"] = json::Value(static_cast<int64_t>(0));
@@ -706,13 +849,8 @@ int run_workload_with_options(
     exec_init["unattempted_steps"] = json::Value(static_cast<int64_t>(0));
     root_out["execution"] = exec_init;
 
-    json::Value wb_init = json::Value::make_object();
-    wb_init["default_limit"] = json::Value(static_cast<int64_t>(CANONICAL_MAX_WORK_CAP));
-    wb_init["canonical_cap"] = json::Value(static_cast<int64_t>(CANONICAL_MAX_WORK_CAP));
-    wb_init["workload_requested_limit"] = json::Value(static_cast<int64_t>(CANONICAL_MAX_WORK_CAP));
-    wb_init["cli_requested_limit"] = json::Value(static_cast<int64_t>(opts.cli_max_work_set ? opts.cli_max_work : CANONICAL_MAX_WORK_CAP));
-    wb_init["effective_limit"] = json::Value(static_cast<int64_t>(opts.cli_max_work_set ? std::min(opts.cli_max_work, CANONICAL_MAX_WORK_CAP) : CANONICAL_MAX_WORK_CAP));
-    root_out["work_budget"] = wb_init;
+    root_out["work_budget"] = report_work_budget(resources, opts);
+    if (resources.full) root_out["resource_policy"] = report_full_resources(resources, opts, legacy_json);
 
     ExitCode final_exit_code = ExitCode::SUCCESS;
     size_t attempted_steps = 0;
@@ -791,9 +929,8 @@ int run_workload_with_options(
             k = static_cast<uint32_t>(raw_k);
         }
 
-        uint64_t default_limit = CANONICAL_MAX_WORK_CAP;
-        uint64_t workload_requested_limit = input.workload_max_work;
-        bool workload_requested_set = input.workload_max_work_set;
+        ResourceLimit workload_work;
+        if (input.workload_max_work_set) workload_work = input.workload_max_work;
         if (root_in.contains("max_work")) {
             const auto& mw_val = root_in["max_work"];
             if (!mw_val.is_int()) {
@@ -803,28 +940,14 @@ int run_workload_with_options(
             if (raw_mw <= 0) {
                 throw std::invalid_argument("Negative max_work rejected: " + std::to_string(raw_mw));
             }
-            workload_requested_limit = static_cast<uint64_t>(raw_mw);
-            workload_requested_set = true;
+            workload_work = static_cast<uint64_t>(raw_mw);
         }
-
-        uint64_t cli_requested_limit = opts.cli_max_work_set ? opts.cli_max_work : CANONICAL_MAX_WORK_CAP;
-        uint64_t effective_limit = CANONICAL_MAX_WORK_CAP;
-        if (workload_requested_set) {
-            effective_limit = std::min(effective_limit, workload_requested_limit);
+        if (workload_work && opts.cli_work_unlimited) {
+            throw NativeCliConflictException("--max-work unlimited conflicts with the workload's finite max_work");
         }
-        if (opts.cli_max_work_set) {
-            effective_limit = std::min(effective_limit, cli_requested_limit);
-        }
-
-        json::Value wb_obj = json::Value::make_object();
-        wb_obj["default_limit"] = json::Value(static_cast<int64_t>(default_limit));
-        wb_obj["canonical_cap"] = json::Value(static_cast<int64_t>(CANONICAL_MAX_WORK_CAP));
-        wb_obj["workload_requested_limit"] = json::Value(static_cast<int64_t>(workload_requested_limit));
-        wb_obj["cli_requested_limit"] = json::Value(static_cast<int64_t>(cli_requested_limit));
-        wb_obj["effective_limit"] = json::Value(static_cast<int64_t>(effective_limit));
-        root_out["work_budget"] = wb_obj;
-
-        uint64_t max_work = effective_limit;
+        resources.workload_constraint_known = true;
+        resources.resolve_work(workload_work);
+        root_out["work_budget"] = report_work_budget(resources, opts);
 
         // Pre-loop Initialization (Codec + Graph + Query Plan + Sink + Streaming Engine + NLF Index)
         notify_observer(observer, MeasurementStage::INIT_START, 0, observer_ctx);
@@ -842,6 +965,10 @@ int run_workload_with_options(
             const auto& q_obj = root_in["query"];
             const auto& q_v_arr = q_obj["vertices"].as_array();
             const auto& q_e_arr = q_obj["edges"].as_array();
+            const auto query_index_cap = static_cast<size_t>(std::numeric_limits<int>::max());
+            if (q_v_arr.size() > query_index_cap || q_e_arr.size() > query_index_cap) {
+                throw NativeResourceLimitException("Legacy query exceeds native query index capacity");
+            }
 
             for (const auto& v : q_v_arr) {
                 if (!v.contains("id") || !v["id"].is_int()) {
@@ -882,6 +1009,7 @@ int run_workload_with_options(
             const auto& init_v_arr = init_g["vertices"].as_array();
             const auto& init_e_arr = init_g["edges"].as_array();
 
+            if (resources.full) ApxTypedCodec::check_capacity_limits(init_v_arr.size(), init_e_arr.size());
             base_vertices.reserve(init_v_arr.size());
             for (const auto& v : init_v_arr) {
                 if (!v.contains("id") || !v["id"].is_int()) {
@@ -964,7 +1092,7 @@ int run_workload_with_options(
         size_t max_nlf_memory_bytes = static_cast<size_t>(opts.max_nlf_memory_mib) * BYTES_PER_MIB;
         ApxTupleSink sink(codec, canonical_order);
         ApxStreamingEngine streaming_engine(
-            graph, codec, sink, query_plan, engine_type, max_work,
+            graph, codec, sink, query_plan, engine_type, resources.effective_work,
             opts.nlf_mode, max_nlf_memory_bytes, opts.neighbor_mode
         );
         streaming_engine.set_profiling_enabled(profiling_enabled);
@@ -1017,6 +1145,9 @@ int run_workload_with_options(
                                : unattempted_common_update(index, input.updates[index]);
         };
         const size_t total_steps = opts.validate_only ? 0 : (legacy_json ? legacy_updates->size() : input.updates.size());
+        if (total_steps > std::numeric_limits<uint32_t>::max()) {
+            throw NativeResourceLimitException("Update count exceeds native step index capacity");
+        }
         if (opts.validate_only) {
             root_out["input_stream_updates"] = json::Value(input.updates.size());
             root_out["matching_status"] = json::Value("MATCHING_NOT_RUN");
@@ -1084,7 +1215,8 @@ int run_workload_with_options(
         };
 
         const auto execute_update = [&](const UpdateOperation& update, size_t index) {
-            if (input_mode == InputMode::RAW_TEXT && update.op == UpdateOp::INSERT
+            if ((input_mode == InputMode::RAW_TEXT || (legacy_json && resources.full))
+                && update.op == UpdateOp::INSERT
                 && graph.get_edges_count() >= opts.resource_limits.max_edges
                 && update.ext_u != update.ext_v && codec.has_data_vertex(update.ext_u)
                 && codec.has_data_vertex(update.ext_v)
@@ -1278,10 +1410,10 @@ int run_workload_with_options(
             const auto& counters = streaming_engine.get_cumulative_counters();
             json::Value cnt_json = json::Value::make_object();
             populate_counters_json(cnt_json, counters, engine_type);
-            cnt_json["raw_emissions"] = json::Value(sink.raw_emissions());
-            cnt_json["unique_emissions"] = json::Value(sink.unique_emissions());
-            cnt_json["committed_emissions"] = json::Value(sink.committed_emissions());
-            cnt_json["discarded_emissions"] = json::Value(sink.discarded_emissions());
+            cnt_json["raw_emissions"] = counter_json(sink.raw_emissions());
+            cnt_json["unique_emissions"] = counter_json(sink.unique_emissions());
+            cnt_json["committed_emissions"] = counter_json(sink.committed_emissions());
+            cnt_json["discarded_emissions"] = counter_json(sink.discarded_emissions());
             root_out["counters"] = cnt_json;
 
             if (profiling_enabled) {
@@ -1523,10 +1655,10 @@ int run_workload_with_options(
             const auto& counters = streaming_engine.get_cumulative_counters();
             json::Value cnt_json = json::Value::make_object();
             populate_counters_json(cnt_json, counters, engine_type);
-            cnt_json["raw_emissions"] = json::Value(sink.raw_emissions());
-            cnt_json["unique_emissions"] = json::Value(sink.unique_emissions());
-            cnt_json["committed_emissions"] = json::Value(sink.committed_emissions());
-            cnt_json["discarded_emissions"] = json::Value(sink.discarded_emissions());
+            cnt_json["raw_emissions"] = counter_json(sink.raw_emissions());
+            cnt_json["unique_emissions"] = counter_json(sink.unique_emissions());
+            cnt_json["committed_emissions"] = counter_json(sink.committed_emissions());
+            cnt_json["discarded_emissions"] = counter_json(sink.discarded_emissions());
             root_out["counters"] = cnt_json;
 
             if (profiling_enabled) {
