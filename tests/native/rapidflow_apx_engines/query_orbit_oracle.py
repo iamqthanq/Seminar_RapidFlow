@@ -26,7 +26,7 @@ def connectivity(n, edges):
     )
 
 
-def fixtures():
+def original_fixtures():
     cycle = {(0, 1): 0, (1, 2): 0, (2, 3): 0, (0, 3): 0}
     clique = dict.fromkeys(combinations(range(4), 2), 0)
     yield "k2", [0, 0], {(0, 1): 0}, (2, [2])
@@ -52,11 +52,47 @@ def fixtures():
                 yield f"seed{seed}_{n}_{distribution}", labels, edges, None
 
 
+def fixtures():
+    # Preserve the original effective label assignment. The old transport sent
+    # integers but the C++ driver decoded token 1 as the string "0".
+    def prior_label(code):
+        return "0" if code == 1 else 0 if code == 0 else code - 1
+
+    for case, labels, edges, known in original_fixtures():
+        yield case, list(map(prior_label, labels)), {edge: prior_label(color) for edge, color in edges.items()}, known, "original"
+
+    k4 = dict.fromkeys(combinations(range(4), 2), 0)
+    c4 = {(0, 1): 0, (1, 2): "0", (2, 3): "O", (0, 3): "０"}
+    additions = [
+        ("typed_zero_and_lookalikes", [0, "0", "O", "０"], c4),
+        ("typed_unicode_normalization", ["é", "é", "mạch 🧪", 0],
+         {**k4, (0, 1): "é", (0, 2): "é", (1, 3): "mạch 🧪"}),
+        ("typed_string_symmetry", ["東京", "東京", "京都", "京都"], c4),
+        ("typed_zero_vs_nonedge", [0, 0, "0", "0"],
+         {(0, 1): 0, (1, 2): "0", (2, 3): "0"}),
+        ("typed_spaces_empty_negative", ["", "a b", "a b", -9],
+         {**k4, (0, 1): "", (1, 2): "a b", (2, 3): -9}),
+    ]
+    for case, labels, edges in additions:
+        yield case, labels, edges, None, "extended"
+
+
+def encode_label(value):
+    return "i" + str(value) if type(value) is int else "s" + value.encode("utf-8").hex()
+
+
+def decode_label(token):
+    if token.startswith("i"):
+        return int(token[1:])
+    assert token.startswith("s"), token
+    return bytes.fromhex(token[1:]).decode("utf-8")
+
+
 def unique_codes(values):
     return {value: i for i, value in enumerate(dict.fromkeys(values))}
 
 
-def verify(binary, folder, case, labels, edges, k, autos, expected_lambda, variant):
+def verify(binary, folder, case, labels, edges, k, autos, expected_lambda, variant, cohort):
     n = len(labels)
     external = [-101, -7, 0, 42, 901, 10000000000][:n]
     index_of = {value: index for index, value in enumerate(external)}
@@ -72,8 +108,8 @@ def verify(binary, folder, case, labels, edges, k, autos, expected_lambda, varia
     v_codes = unique_codes(labels[u] for u in vertices)
     e_codes = unique_codes(color for _, color in entries)
     prompt = f"{n} {len(edges)} {k}\n"
-    prompt += "".join(f"{external[u]} {labels[u]}\n" for u in vertices)
-    prompt += "".join(f"{external[u]} {external[v]} {color}\n" for (u, v), color in entries)
+    prompt += "".join(f"{external[u]} {encode_label(labels[u])}\n" for u in vertices)
+    prompt += "".join(f"{external[u]} {external[v]} {encode_label(color)}\n" for (u, v), color in entries)
     prefix = folder / f"{case}_k{k}_{variant}"
     prompt_path = prefix.with_suffix(".input")
     prompt_path.write_text(prompt)
@@ -81,7 +117,12 @@ def verify(binary, folder, case, labels, edges, k, autos, expected_lambda, varia
     prefix.with_suffix(".stdout").write_text(run.stdout)
     prefix.with_suffix(".stderr").write_text(run.stderr)
     assert run.returncode == 0, (case, variant, run.stderr)
-    header, *records = [list(map(int, line.split())) for line in run.stdout.splitlines()]
+    header_line, *lines = run.stdout.splitlines()
+    header = list(map(int, header_line.split()))
+    records = []
+    for line in lines:
+        fields = line.split()
+        records.append([*map(int, fields[:3]), *map(decode_label, fields[3:6]), *map(int, fields[6:])])
     anchors = sorted((u, v) for u, v in permutations(range(n), 2) if tuple(sorted((u, v))) in edges)
     assert header == [len(autos), expected_lambda, len(anchors)], (case, header)
     assert len(records) == len(anchors)
@@ -113,7 +154,7 @@ def verify(binary, folder, case, labels, edges, k, autos, expected_lambda, varia
     assert [r[8] for r in records] == sorted(range(len(anchors)), key=lambda i: (expected_codes[i], i))
     actual_orbits = [{i for i, r in enumerate(records) if r[6] == rep} for rep in range(len(anchors))]
     assert all(actual_orbits[reps[i]] == expected_orbits[i] for i in range(len(anchors)))
-    row = dict(case=case, threshold=k, connectivity=expected_lambda, variant=variant, automorphisms=len(autos),
+    row = dict(case=case, cohort=cohort, threshold=k, connectivity=expected_lambda, variant=variant, automorphisms=len(autos),
                anchors=len(anchors), orbits=len(set(reps)), noninvolutory=sum(p != inv for p, inv in witnesses),
                input_sha256=hashlib.sha256(prompt_path.read_bytes()).hexdigest(), exit_code=run.returncode,
                status="PASS")
@@ -129,7 +170,7 @@ def main():
     folder.mkdir(parents=True)
     rows = []
     noninvolutory = 0
-    for case, labels, edges, known in fixtures():
+    for case, labels, edges, known, cohort in fixtures():
         autos = brute_force(labels, edges)
         expected_lambda = connectivity(len(labels), edges)
         if known is not None:
@@ -140,7 +181,7 @@ def main():
         for k in range(expected_lambda):
             for variant in ("original", "shuffled", "repeat"):
                 row, result = verify(args.binary.resolve(), folder, case, labels, edges, k, autos,
-                                     expected_lambda, variant)
+                                     expected_lambda, variant, cohort)
                 if reference is None:
                     reference = result
                 assert reference == result, (case, k, variant)

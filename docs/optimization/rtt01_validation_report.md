@@ -24,3 +24,22 @@ The inert integration directly passed the same original C4 query to the unchange
 The final isolated metadata suite and all 216 oracle cases passed GCC AddressSanitizer, UndefinedBehaviorSanitizer and LeakSanitizer. The integrated run passes ASan/UBSan with leak detection disabled. With leak detection enabled it reports an existing upstream allocation from `Graph::buildEdgeIndex`, reproduced with metadata explicitly disabled (88 bytes in two allocations). Both logs are retained, and upstream was preserved. Thirteen targeted native and foundation regression invocations passed.
 
 Toolchain and flags are recorded with hashes in the external build provenance. The accepted D-R domain and existing search, reporting and resource semantics remain in force. No runtime gain or novelty result was measured or established.
+
+## RF50-R1 post-review validation
+
+The original RF50 results above apply to pre-R1 commit `8f31dc17d4967f1430aa606de086cf3f50ad816b`. The R1 bundle `~/Desktop/RapidFlow_RF50_R1_Evidence_20261201_155400_omSt/` records the current source, clean builds, linker evidence and RED-to-GREEN results. All R1 executions were performed by the contributor.
+
+| Finding | R1 result |
+| --- | --- |
+| F-01 move state | The pre-R1 public plan reported 4 vertices, 12 anchors and 24 automorphisms after its arrays had moved. Direct, result, contained-optional and repeated moves now leave empty sources, reject invalid access and verify valid destinations. |
+| F-02 count consistency | K4's block of 12 had accepted a reported count of 1. Counts 0, 1 and 11 now fail. A valid finer partition containing a block of 2 and reporting count 25 still passes the safety check, whose scope excludes maximality and exact group size. |
+| F-03 build separation | Public tests link the production archive with no test macro and no local orbit object. Fault tests link the shared runtime objects and exactly one private orbit variant. Both Release and sanitizer configurations were audited by compile commands, link commands, link maps and symbols. The native matching executable contains no orbit builder or verifier. |
+| F-04 representative identity | P256 moved from a certificate fallback at 8,000,000 pair checks to COMPLETE under the same defaults. It reports 65,280 pair checks, 870,329 work units, one automorphism and 510 singleton directed anchors. Standalone verification performs zero pair checks for P256. P257 still falls back. |
+| F-05 typed oracle | 249/249 Release runs on the production-linked target, including the original 216 and 33 new runs across five additional labeled cases. The original 40 fixtures already contained mixed integer 0 and string "0" in 14 vertex-label and 16 edge-label fixtures. The extended transport preserves signed integers and exact UTF‑8 bytes, including different strings that look similar. |
+| F-05 rebuild and sanitizer | New external build directories used GCC 13.3.0 and CMake 3.28.3, with two jobs. Isolated production and fault verification and all 249 oracle runs passed with ASan, UBSan and LSan enabled. |
+
+The Release production and fault targets passed 29 and 65 controls respectively, with public coverage shared between targets. The fault target includes 25 deliberately corrupt or stale-certificate controls and four injected optional allocation failures. Both targets passed the two inert comparisons. Twelve native parity pairs and 42 independent M0 update checks passed, and all 13 targeted regression invocations were repeated. The original parity scripts and exact historical correction are preserved. A committed update contributes to completed and delivered totals. A rolled-back update contributes a delivered failure record without a commit, and a stopped suffix remains unattempted.
+
+The unsuppressed integration control reproduced the pinned upstream leak with metadata disabled (88 bytes, two allocations). Each fully integrated sanitizer target passed with leak detection enabled and the single `leak:Graph::buildEdgeIndex()` suppression (264 bytes, six allocations per target across three graph constructions). The suppression excludes matching allocation stacks from leak detection. An unrelated 37-byte leak still triggered a nonzero exit with that suppression loaded.
+
+Runtime orbit dispatch, degree-based pruning and other F-06 proposals remain deferred to later review. The literature assessment remains inconclusive.

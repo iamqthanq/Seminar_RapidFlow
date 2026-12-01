@@ -384,6 +384,9 @@ private:
             require(rep <= i && plan.reps_[rep] == rep);
         }
         auto seen = allocate<bool>(d_);
+        work(d_); // One count-bound check per member in the certified block order.
+        size_t block_size = 0;
+        uint32_t previous_rep = absent;
         for (i = 0; i < d_; ++i) {
             work();
             const uint32_t orbit_member = plan.by_orbit_[i];
@@ -395,14 +398,23 @@ private:
                 require(label_less(plan, plan.by_labels_[i - 1], triple_member));
             }
 
+            const uint32_t ordered_rep = plan.reps_[orbit_member];
+            block_size = ordered_rep == previous_rep ? block_size + 1 : 1;
+            previous_rep = ordered_rep;
+            require(block_size <= plan.automorphisms_);
+
             const auto* p = plan.forward(i);
             const auto* inv = plan.inverse(i);
-            verify_automorphism(p);
-            work(n_);
             const uint32_t rep = plan.reps_[i];
-            for (size_t u = 0; u < n_; ++u) {
-                require(inv[u] < n_ && p[inv[u]] == u && inv[p[u]] == u);
-                require(rep != i || p[u] == u);
+            if (rep == i) {
+                work(n_);
+                for (size_t u = 0; u < n_; ++u) require(p[u] == u && inv[u] == u);
+            } else {
+                verify_automorphism(p);
+                work(n_);
+                for (size_t u = 0; u < n_; ++u) {
+                    require(inv[u] < n_ && p[inv[u]] == u && inv[p[u]] == u);
+                }
             }
             const auto& a = plan.anchors_[rep];
             const auto& b = plan.anchors_[i];
@@ -421,8 +433,17 @@ private:
     std::array<bool, OrbitLimits::max_query_vertices> used_{};
 };
 
+QueryOrbitPlan::QueryOrbitPlan(QueryOrbitPlan&& other) noexcept
+    : n_(std::exchange(other.n_, 0)), d_(std::exchange(other.d_, 0)),
+      automorphisms_(std::exchange(other.automorphisms_, 0)),
+      k_(std::exchange(other.k_, 0)), lambda_(std::exchange(other.lambda_, 0)),
+      anchors_(std::move(other.anchors_)), ranks_(std::move(other.ranks_)),
+      labels_(std::move(other.labels_)), reps_(std::move(other.reps_)),
+      by_orbit_(std::move(other.by_orbit_)), by_labels_(std::move(other.by_labels_)),
+      forward_(std::move(other.forward_)), inverse_(std::move(other.inverse_)) {}
+
 std::pair<size_t, size_t> QueryOrbitPlan::label_range(const LabelTriple& labels) const noexcept {
-    if (!by_labels_) return {0, 0};
+    if (d_ == 0 || !anchors_ || !by_labels_) return {0, 0};
     const auto* begin = by_labels_.get();
     const auto* end = begin + d_;
     const auto* first = std::lower_bound(begin, end, labels, [&](uint32_t i, const LabelTriple& key) {

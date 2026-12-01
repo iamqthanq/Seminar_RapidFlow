@@ -54,7 +54,8 @@ struct OrbitReport {
 // Dense permutation coordinates. Anchor indices are ordered by canonical endpoint ranks.
 class QueryOrbitPlan {
 public:
-    QueryOrbitPlan(QueryOrbitPlan&&) noexcept = default;
+    // Moving leaves an empty, invalid plan with zero counts and null array views.
+    QueryOrbitPlan(QueryOrbitPlan&& other) noexcept;
     QueryOrbitPlan& operator=(QueryOrbitPlan&&) = delete;
     size_t vertex_count() const noexcept { return n_; }
     size_t anchor_count() const noexcept { return d_; }
@@ -70,6 +71,7 @@ public:
 
 private:
     friend class QueryOrbitBuilder;
+    friend struct QueryOrbitTestAccess;
     QueryOrbitPlan() = default;
     size_t n_ = 0, d_ = 0, automorphisms_ = 0;
     uint32_t k_ = 0, lambda_ = 0;
@@ -81,13 +83,21 @@ private:
 struct QueryOrbitResult {
     OrbitReport report;
     std::optional<QueryOrbitPlan> plan;
+
+    // Moving the result or its contained plan can leave the source optional
+    // engaged. Use this accessor when consuming a builder result.
+    const QueryOrbitPlan* usable_plan() const noexcept {
+        return report.status == OrbitStatus::COMPLETE && plan && plan->vertex_count() != 0 ? &*plan : nullptr;
+    }
 };
 
+// COMPLETE means full bounded enumeration and a certified maximal orbit partition.
 QueryOrbitResult build_query_orbit_plan(const ApxQueryPlan& query, bool enabled = false,
                                        const OrbitLimits& limits = {});
 
-// Certifies coverage, query identity, and witnesses. Full-group maximality also
-// requires the completed enumeration used by build_query_orbit_plan().
+// Verifies coverage, dense labeled snapshot, witnesses and necessary count bounds.
+// A successful check alone does not prove maximality or the exact full-group count.
+// The caller must retain the same typed codec context used to build the query.
 OrbitReport verify_query_orbit_plan(const ApxQueryPlan& query, const QueryOrbitPlan& plan,
                                    const OrbitLimits& limits = {});
 

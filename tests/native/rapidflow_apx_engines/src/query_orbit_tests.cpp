@@ -1,6 +1,7 @@
 #include "rapidflow_apx/query_orbit_plan.h"
 #include "rapidflow_apx/streaming_engine.h"
 
+#include <charconv>
 #include <cstdlib>
 #include <iostream>
 #include <limits>
@@ -10,6 +11,14 @@
 #include <string_view>
 
 using namespace rapidflow_apx;
+
+#ifdef APX_ORBIT_TEST_ACCESS
+namespace rapidflow_apx {
+struct QueryOrbitTestAccess {
+    static void set_count(QueryOrbitPlan& plan, size_t count) { plan.automorphisms_ = count; }
+};
+}
+#endif
 
 namespace {
 
@@ -86,6 +95,7 @@ void verify_caps() {
         check(is_fallback(build_query_orbit_plan(query, true, cap), field.cap), field.name);
         pass("cap_zero", field.name);
     }
+#ifdef APX_ORBIT_TEST_ACCESS
     for (auto [stage, name] : {std::pair{OrbitStage::ENUMERATION, "enumeration"},
                               {OrbitStage::PARTITION, "partition"},
                               {OrbitStage::WITNESSES, "witnesses"},
@@ -106,11 +116,14 @@ void verify_caps() {
     }
 
     orbit_test::fail_next_allocation_at(OrbitStage::QUERY);
+#endif
     auto disabled = build_query_orbit_plan(query);
     check(disabled.report.status == OrbitStatus::DISABLED && !disabled.plan &&
           disabled.report.work == 0 && disabled.report.peak_bytes == 0, "disabled");
+#ifdef APX_ORBIT_TEST_ACCESS
     check(build_query_orbit_plan(query, true).report.status == OrbitStatus::FALLBACK_OPTIONAL_ALLOCATION,
           "disabled did not consume pending allocation fault");
+#endif
     pass("fallback", "disabled_no_work_or_allocation");
 
     std::vector<QueryEdge> clique;
@@ -121,6 +134,7 @@ void verify_caps() {
     dump_report(symmetry.report);
     pass("fallback", "high_symmetry_clique");
 
+#ifdef APX_ORBIT_TEST_ACCESS
     using orbit_test::checked_product;
     check(checked_product(std::numeric_limits<size_t>::max(), 1) == std::numeric_limits<size_t>::max(),
           "exact safe multiplication");
@@ -133,18 +147,32 @@ void verify_caps() {
     check(overflow && checked_product(0, std::numeric_limits<size_t>::max()) == 0, "checked multiplication");
     pass("cap", "checked_size_overflow");
 
+#endif
+
     const size_t max_n = OrbitLimits::max_query_vertices;
     std::vector<uint32_t> labels(max_n);
     std::iota(labels.begin(), labels.end(), 0);
     std::vector<QueryEdge> path;
     for (uint32_t u = 1; u < max_n; ++u) path.push_back({u-1,u,0});
-    OrbitLimits large;
-    large.pair_checks = 18000000;
-    large.work = 25000000;
-    const auto max_query = complete(make_plan(labels, path), large);
+    const auto path_query = make_plan(labels, path);
+    const auto max_query = complete(path_query);
     check(max_query.plan->vertex_count() == max_n && max_query.plan->anchor_count() == 2 * (max_n - 1)
           && max_query.plan->automorphism_count() == 1, "query size boundary");
+    const auto& metadata = *max_query.plan;
+    for (size_t i = 0; i < metadata.anchor_count(); ++i) {
+        const auto& a = metadata.anchors()[i];
+        const uint32_t u = (i+1) / 2;
+        const uint32_t v = i % 2 == 0 ? u + 1 : u - 1;
+        check(a.source == u && a.target == v && a.edge_index == std::min(u, v) &&
+              metadata.representatives()[i] == i, "P256 exact directed singleton coverage");
+    }
+    check(max_query.report.pair_checks == max_n * (max_n - 1), "P256 pair accounting");
+    const auto verified = verify_query_orbit_plan(path_query, metadata);
+    check(verified.status == OrbitStatus::COMPLETE && verified.pair_checks == 0, "P256 standalone identities");
+    std::cerr << "P256_DEFAULT ";
     dump_report(max_query.report);
+    std::cerr << "P256_VERIFY ";
+    dump_report(verified);
     pass("cap", "native_max_query");
 
     labels.push_back(max_n);
@@ -154,6 +182,46 @@ void verify_caps() {
     pass("cap", "native_max_query_plus_one");
 }
 
+void verify_move_state() {
+    const auto q = make_plan({0,0,0,0}, k4, {}, 2);
+    const auto empty = [&](const QueryOrbitPlan& p) {
+        check(p.vertex_count() == 0 && p.anchor_count() == 0 && p.automorphism_count() == 0,
+              "moved-from counts");
+        check(!p.anchors() && !p.representatives() && !p.by_orbit() && !p.by_label_triple(),
+              "moved-from views");
+        check(p.label_range({0,0,0}) == std::make_pair(size_t{0}, size_t{0}), "moved-from range");
+        for (auto get : {&QueryOrbitPlan::forward, &QueryOrbitPlan::inverse}) {
+            bool rejected = false;
+            try { (p.*get)(0); } catch (const std::out_of_range&) { rejected = true; }
+            check(rejected, "moved-from witness access");
+        }
+        check(verify_query_orbit_plan(q, p).status == OrbitStatus::INTEGRITY_FAILURE,
+              "moved-from certificate");
+    };
+    auto source = complete(q);
+    QueryOrbitResult result(std::move(source));
+    check(source.plan && !source.usable_plan() && result.usable_plan(), "result move");
+    empty(*source.plan);
+    pass("move", "result_move");
+
+    QueryOrbitPlan plan(std::move(*result.plan));
+    check(result.plan && !result.usable_plan(), "optional contents extracted");
+    empty(*result.plan);
+    check(verify_query_orbit_plan(q, plan).status == OrbitStatus::COMPLETE, "direct move destination");
+    pass("move", "optional_extraction_and_direct_move");
+
+    QueryOrbitPlan destination(std::move(plan));
+    empty(plan);
+    QueryOrbitPlan empty_destination(std::move(plan));
+    empty(empty_destination);
+    empty(plan);
+    check(destination.vertex_count() == 4 && destination.anchor_count() == 12 &&
+          destination.automorphism_count() == 24 &&
+          verify_query_orbit_plan(q, destination).status == OrbitStatus::COMPLETE, "repeated move destination");
+    pass("move", "repeated_valid_and_empty_moves");
+}
+
+#ifdef APX_ORBIT_TEST_ACCESS
 template<class Mutation>
 void corrupt(const ApxQueryPlan& query, const char* name, Mutation mutate) {
     auto result = complete(query);
@@ -175,6 +243,14 @@ void put_witness(const QueryOrbitPlan& p, size_t member, const std::vector<uint1
 
 void verify_certificate() {
     const auto query = make_plan({0,0,0,0}, k4);
+    for (const auto& [count, name] : {std::pair{0u, "count_zero"}, {1u, "count_one_for_k4"},
+                                     {11u, "count_one_below_block"}}) {
+        corrupt(query, name, [&](auto& p) { QueryOrbitTestAccess::set_count(p, count); });
+    }
+    corrupt(query, "nonidentity_representative_inverse", [](auto& p) {
+        auto* inv = const_cast<uint16_t*>(p.inverse(0));
+        std::swap(inv[2], inv[3]);
+    });
     corrupt(query, "nonbijective", [](auto& p) { const_cast<uint16_t*>(p.forward(1))[0] = p.forward(1)[1]; });
     corrupt(query, "out_of_range", [](auto& p) { const_cast<uint16_t*>(p.forward(1))[0] = 4; });
     corrupt(query, "wrong_inverse", [](auto& p) { const_cast<uint16_t*>(p.inverse(1))[0] = p.inverse(1)[1]; });
@@ -221,12 +297,14 @@ void verify_certificate() {
     const size_t count = split.plan->anchor_count();
     auto* reps = const_cast<uint32_t*>(split.plan->representatives());
     auto* order = const_cast<uint32_t*>(split.plan->by_orbit());
-    for (size_t i = 0; i < count; ++i) {
+    for (size_t i = 2; i < count; ++i) {
         reps[i] = order[i] = i;
         put_witness(*split.plan, i, {0,1,2,3});
     }
+    // A safety-certified block does not have to divide the reported count.
+    QueryOrbitTestAccess::set_count(*split.plan, 25);
     check(verify_query_orbit_plan(query, *split.plan).status == OrbitStatus::COMPLETE &&
-          split.plan->representatives()[1] != complete(query).plan->representatives()[1],
+          split.plan->representatives()[2] != complete(query).plan->representatives()[2],
           "certificate verifies a safe but non-maximal split");
     pass("certificate_scope", "valid_split_not_a_full_group_certificate");
 
@@ -239,6 +317,8 @@ void verify_certificate() {
     pass("negative", "stale_query_rebuild");
     pass("fallback", "retry_after_certificate_and_query_errors");
 }
+
+#endif
 
 void check_legacy_domain(const ApxQueryPlan& query) {
     using Entry = std::tuple<uint32_t, uint32_t, uint32_t, uint32_t, uint32_t>;
@@ -321,8 +401,35 @@ std::string inert_trace(const ApxQueryPlan& query, int metadata_mode) {
     return out.str();
 }
 
-TypedLabel input_label(int code) {
-    return code == 1 ? TypedLabel::from_string("0") : TypedLabel::from_int(code == 0 ? 0 : code - 1);
+constexpr std::string_view hex_digits = "0123456789abcdef";
+
+TypedLabel input_label(const std::string& token) {
+    check(!token.empty(), "typed label token");
+    if (token.front() == 'i') {
+        int64_t value = 0;
+        const auto end = token.data() + token.size();
+        const auto [next, error] = std::from_chars(token.data() + 1, end, value);
+        check(next == end && error == std::errc{}, "integer label token");
+        return TypedLabel::from_int(value);
+    }
+    check(token.front() == 's' && token.size() % 2 == 1, "string label token");
+    std::string text;
+    for (size_t i = 1; i < token.size(); i += 2) {
+        const auto a = hex_digits.find(token[i]), b = hex_digits.find(token[i + 1]);
+        check(a != std::string_view::npos && b != std::string_view::npos, "string label hex");
+        text.push_back(static_cast<char>(16 * a + b));
+    }
+    return TypedLabel::from_string(text);
+}
+
+std::string output_label(const TypedLabel& label) {
+    if (label.type == LabelType::INT64) return "i" + std::to_string(label.int_val);
+    std::string result = "s";
+    for (unsigned char byte : label.str_val) {
+        result += hex_digits[byte >> 4];
+        result += hex_digits[byte & 15];
+    }
+    return result;
 }
 
 void dump_plan() {
@@ -335,14 +442,14 @@ void dump_plan() {
     std::vector<QueryEdge> edges;
     for (size_t i = 0; i < n; ++i) {
         int64_t ext = 0;
-        int label = 0;
+        std::string label;
         check(static_cast<bool>(std::cin >> ext >> label) && !codec.has_query_vertex(ext), "vertex declaration");
         codec.intern_query_vertex(ext);
         labels.push_back(codec.intern_vertex_label(input_label(label)));
     }
     for (size_t i = 0; i < m; ++i) {
         int64_t u = 0, v = 0;
-        int label = 0;
+        std::string label;
         check(static_cast<bool>(std::cin >> u >> v >> label), "edge declaration");
         edges.push_back({codec.get_query_vertex(u), codec.get_query_vertex(v),
                          codec.intern_edge_label(input_label(label))});
@@ -356,11 +463,10 @@ void dump_plan() {
     for (size_t i = 0; i < p.anchor_count(); ++i) {
         const auto& a = p.anchors()[i];
         const auto decode = [&](uint32_t v) { return codec.decode_query_vertex(v); };
-        const auto label = [](const TypedLabel& l) { return l.type == LabelType::STRING ? 1 : l.int_val == 0 ? 0 : l.int_val + 1; };
         std::cout << a.edge_index << ' ' << decode(a.source) << ' ' << decode(a.target) << ' '
-                  << label(codec.decode_vertex_label(a.labels.source_label)) << ' '
-                  << label(codec.decode_edge_label(a.labels.edge_label)) << ' '
-                  << label(codec.decode_vertex_label(a.labels.target_label)) << ' '
+                  << output_label(codec.decode_vertex_label(a.labels.source_label)) << ' '
+                  << output_label(codec.decode_edge_label(a.labels.edge_label)) << ' '
+                  << output_label(codec.decode_vertex_label(a.labels.target_label)) << ' '
                   << p.representatives()[i] << ' ' << p.by_orbit()[i] << ' ' << p.by_label_triple()[i]
                   << ' ' << a.labels.source_label << ' ' << a.labels.edge_label << ' ' << a.labels.target_label;
         for (const auto* permutation : {p.forward(i), p.inverse(i)}) {
@@ -385,7 +491,10 @@ int main(int argc, char** argv) {
         const bool metadata_only = argc == 2 && std::string_view(argv[1]) == "--metadata-only";
         check(argc == 1 || metadata_only, "unknown test mode");
         verify_caps();
+        verify_move_state();
+#ifdef APX_ORBIT_TEST_ACCESS
         verify_certificate();
+#endif
         check_legacy_domain(make_plan({0,0,0,0}, diamond));
         pass("fallback", "equal_labels_same_triple_different_orbits");
         check_legacy_domain(make_plan({0,1,0,1}, diamond));
