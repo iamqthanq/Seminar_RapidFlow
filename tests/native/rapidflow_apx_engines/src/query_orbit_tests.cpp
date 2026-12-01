@@ -241,6 +241,73 @@ void put_witness(const QueryOrbitPlan& p, size_t member, const std::vector<uint1
     }
 }
 
+// Each mutation changes exactly one semantic invariant of a nonrepresentative witness.
+void check_semantic_witness(const ApxQueryPlan& query, const char* name, size_t member,
+                            size_t representative, std::pair<uint32_t, uint32_t> rep_anchor,
+                            std::pair<uint32_t, uint32_t> member_anchor,
+                            const std::vector<uint16_t>& permutation,
+                            bool vertex_labels, bool edge_labels, bool adjacency) {
+    const auto precondition = [&](bool ok, const char* detail) {
+        check(ok, std::string(name) + " precondition: " + detail);
+    };
+    auto result = complete(query);
+    auto& plan = *result.plan;
+    precondition(verify_query_orbit_plan(query, plan).status == OrbitStatus::COMPLETE, "original certificate");
+    precondition(member < plan.anchor_count() && plan.representatives()[member] == representative &&
+                 representative < member, "nonrepresentative member");
+    const auto& a = plan.anchors()[representative];
+    const auto& b = plan.anchors()[member];
+    precondition(std::make_pair(a.source, a.target) == rep_anchor &&
+                 std::make_pair(b.source, b.target) == member_anchor, "canonical anchors");
+
+    const size_t n = query.get_vertices_count();
+    const std::set<uint16_t> images(permutation.begin(), permutation.end());
+    precondition(permutation.size() == n && images.size() == n && *images.rbegin() < n, "bijection");
+    precondition(permutation[a.source] == b.source && permutation[a.target] == b.target &&
+                 a.labels == b.labels, "oriented anchor image and LabelTriple");
+
+    const auto relation = [&](uint32_t u, uint32_t v) -> std::optional<uint32_t> {
+        for (const auto& edge : query.get_edges()) {
+            if ((edge.u == u && edge.v == v) || (edge.u == v && edge.v == u)) return edge.label;
+        }
+        return std::nullopt;
+    };
+    bool vertex_ok = true, edge_ok = true, adjacency_ok = true;
+    for (size_t u = 0; u < n; ++u) {
+        vertex_ok &= query.get_vertex_label(u) == query.get_vertex_label(permutation[u]);
+        for (size_t v = 0; v < u; ++v) {
+            const auto original = relation(u, v), image = relation(permutation[u], permutation[v]);
+            adjacency_ok &= original.has_value() == image.has_value();
+            if (original && image) edge_ok &= *original == *image;
+        }
+    }
+    precondition(vertex_ok == vertex_labels && edge_ok == edge_labels && adjacency_ok == adjacency,
+                 "only the intended semantic relation is violated");
+    put_witness(plan, member, permutation);
+    const auto* forward = plan.forward(member);
+    const auto* inverse = plan.inverse(member);
+    for (size_t u = 0; u < n; ++u) {
+        precondition(forward[u] == permutation[u] && inverse[u] < n &&
+                     inverse[forward[u]] == u && forward[inverse[u]] == u, "stored forward and inverse");
+    }
+    const auto status = verify_query_orbit_plan(query, plan).status;
+    check(status == OrbitStatus::INTEGRITY_FAILURE, std::string(name) +
+          ": expected INTEGRITY_FAILURE, got status " + std::to_string(static_cast<int>(status)));
+    check(complete(query).plan.has_value(), "retry after certificate failure");
+    pass("negative", name);
+}
+
+void verify_semantic_witnesses() {
+    check_semantic_witness(make_plan({0,0,1,1}, k4), "wrong_vertex_label",
+                           2, 1, {0,2}, {0,3}, {0,2,3,1}, false, true, true);
+    auto colored = k4;
+    colored.back().label = 1;
+    check_semantic_witness(make_plan({0,0,0,0}, colored), "wrong_edge_label",
+                           2, 1, {0,2}, {0,3}, {0,2,3,1}, true, false, true);
+    check_semantic_witness(make_plan({0,0,0,0}, c4), "edge_nonedge_mismatch",
+                           1, 0, {0,1}, {0,3}, {0,3,1,2}, true, true, false);
+}
+
 void verify_certificate() {
     const auto query = make_plan({0,0,0,0}, k4);
     for (const auto& [count, name] : {std::pair{0u, "count_zero"}, {1u, "count_one_for_k4"},
@@ -269,11 +336,9 @@ void verify_certificate() {
     corrupt(query, "wrong_label_triple", [](auto& p) { ++const_cast<DirectedAnchor*>(p.anchors())[0].labels.edge_label; });
     corrupt(query, "duplicate_triple_entry", [](auto& p) { const_cast<uint32_t*>(p.by_label_triple())[1] = p.by_label_triple()[0]; });
     corrupt(query, "wrong_anchor_image", [](auto& p) { put_witness(p, 1, {0,1,2,3}); });
-    corrupt(make_plan({0,0,1,1}, k4), "wrong_vertex_label", [](auto& p) { put_witness(p, 0, {2,1,0,3}); });
+    verify_semantic_witnesses();
     auto colored = k4;
     colored.back().label = 1;
-    corrupt(make_plan({0,0,0,0}, colored), "wrong_edge_label", [](auto& p) { put_witness(p, 0, {2,1,0,3}); });
-    corrupt(make_plan({0,0,0,0}, c4), "edge_nonedge_mismatch", [](auto& p) { put_witness(p, 0, {1,0,2,3}); });
     corrupt(make_plan({0,0,0,0}, diamond), "invalid_same_triple_orbit_merge", [](auto& p) {
         auto* reps = const_cast<uint32_t*>(p.representatives());
         const uint32_t other = reps[1];

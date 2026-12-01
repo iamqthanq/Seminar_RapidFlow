@@ -43,3 +43,25 @@ The Release production and fault targets passed 29 and 65 controls respectively,
 The unsuppressed integration control reproduced the pinned upstream leak with metadata disabled (88 bytes, two allocations). Each fully integrated sanitizer target passed with leak detection enabled and the single `leak:Graph::buildEdgeIndex()` suppression (264 bytes, six allocations per target across three graph constructions). The suppression excludes matching allocation stacks from leak detection. An unrelated 37-byte leak still triggered a nonzero exit with that suppression loaded.
 
 Runtime orbit dispatch, degree-based pruning and other F-06 proposals remain deferred to later review. The literature assessment remains inconclusive.
+
+## RF50-R1.1 — Negative-control integrity closure
+
+The R1 certificate correctly checks representative witnesses for forward and inverse identity in O(n), because identity preserves every relation of the validated query. Three existing negative controls mutated anchor index 0, which is necessarily its own representative. Their failures therefore exercised the identity guard and left the intended nonrepresentative guards untested.
+
+The corrected controls independently check the selected member, representative, orientation, LabelTriple, bijection and inverse against the fixture. A direct scan of all query pairs and vertex labels checks that only the intended semantic relation fails.
+
+| Control | Representative → member | Isolated violation | Normal verifier | Targeted verifier mutant |
+| --- | --- | --- | --- | --- |
+| `wrong_vertex_label` | 1 → 2, (0,2) → (0,3) | Vertices 1 → 2 and 3 → 1 cross label classes | INTEGRITY_FAILURE | COMPLETE, exact named control failed |
+| `wrong_edge_label` | 1 → 2, (0,2) → (0,3) | Edge (2,3) with label 1 maps to edge (3,1) with label 0 | INTEGRITY_FAILURE | COMPLETE, exact named control failed |
+| `edge_nonedge_mismatch` | 0 → 1, (0,1) → (0,3) | Edge (1,2) maps to nonedge (3,1) | INTEGRITY_FAILURE | COMPLETE, exact named control failed |
+
+Each test-only mutant relaxed just its target guard at the certificate stage in an external build. Normal execution certified the original plan, rejected the corrupt witness and built a fresh plan successfully for each fixture. Mutant evidence establishes sensitivity for these three guards on the recorded controls.
+
+The Unicode C4 now uses paired 東京 and 京都 edge labels. Independent enumeration found identity and `[1,0,3,2]`, with four directed orbits of size two. The previous fixture had only identity and eight singleton orbits. The original 40 fixtures and the other extended fixtures are unchanged. All 249 executions per build passed across 45 fixtures, 83 query/threshold combinations and three declaration variants. That includes the 216 original executions. Full orbit membership, the forward/inverse witnesses and repeat/shuffle consistency were checked.
+
+Fresh Release results were 29/29 production controls and 65/65 fault controls. Fresh ASan/UBSan/LSan runs without suppression passed 27/27 metadata controls, 63/63 fault controls and the complete 249/249 oracle. Two inert comparisons passed per integrated target. The integrated sanitizer targets passed 29/29 and 65/65 controls with leak detection active and the existing `Graph::buildEdgeIndex()` suppression. Each suppressed six allocations totaling 264 bytes. The R1 unsuppressed upstream leak characterization is inherited. The 12 feature-off native configurations, 42 M0 update comparisons and 13 targeted regression invocations are inherited from R1.
+
+Only the two test files and this appended section change. Production and CMake files are byte-identical to R1. The production archive/fault-object link separation and absence of orbit symbols from the native matching executable were rechecked. The fresh native executable matches the R1 executable digest. Bare M2 V1/V2, protected refs, pinned upstream and historical evidence were preserved.
+
+The external package is `~/Desktop/RapidFlow_RF50_R1_1_Evidence_20261201_170044_aDVz/`. It includes the guard-sensitivity matrix, exact commands, raw logs and checksums. These contributor results are ready for independent recheck. Merge and any RTT-02 authorization remain pending. The RF48 literature status remains inconclusive.

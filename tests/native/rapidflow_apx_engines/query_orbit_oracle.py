@@ -67,14 +67,16 @@ def fixtures():
         ("typed_zero_and_lookalikes", [0, "0", "O", "０"], c4),
         ("typed_unicode_normalization", ["é", "é", "mạch 🧪", 0],
          {**k4, (0, 1): "é", (0, 2): "é", (1, 3): "mạch 🧪"}),
-        ("typed_string_symmetry", ["東京", "東京", "京都", "京都"], c4),
+        ("typed_string_symmetry", ["東京", "東京", "京都", "京都"],
+         {(0, 1): "東京", (1, 2): "京都", (2, 3): "東京", (0, 3): "京都"}),
         ("typed_zero_vs_nonedge", [0, 0, "0", "0"],
          {(0, 1): 0, (1, 2): "0", (2, 3): "0"}),
         ("typed_spaces_empty_negative", ["", "a b", "a b", -9],
          {**k4, (0, 1): "", (1, 2): "a b", (2, 3): -9}),
     ]
     for case, labels, edges in additions:
-        yield case, labels, edges, None, "extended"
+        known = (2, [2, 2, 2, 2]) if case == "typed_string_symmetry" else None
+        yield case, labels, edges, known, "extended"
 
 
 def encode_label(value):
@@ -172,6 +174,8 @@ def main():
     noninvolutory = 0
     for case, labels, edges, known, cohort in fixtures():
         autos = brute_force(labels, edges)
+        if case == "typed_string_symmetry":
+            assert autos == [(0, 1, 2, 3), (1, 0, 3, 2)], (case, autos)
         expected_lambda = connectivity(len(labels), edges)
         if known is not None:
             parts = {frozenset((p[u], p[v]) for p in autos) for u, v in permutations(range(len(labels)), 2)
