@@ -48,3 +48,9 @@ add_executable(rapidflow_apx_r21_resource_witness
 target_link_libraries(rapidflow_apx_r21_resource_witness PRIVATE rapidflow_apx_foundation OpenSSL::Crypto)
 target_compile_options(rapidflow_apx_r21_resource_witness PRIVATE -O3 -Wall -Wextra)
 target_compile_definitions(rapidflow_apx_r21_resource_witness PRIVATE APX_TEST_ACCESS=1)
+
+# Compile the isolated module again here so allocation fault hooks stay out of the library.
+add_executable(rapidflow_apx_orbit_tests src/query_orbit_tests.cpp "${RAPIDFLOW_APX_DIR}/src/query_orbit_plan.cpp")
+target_link_libraries(rapidflow_apx_orbit_tests PRIVATE rapidflow_apx_foundation)
+target_compile_definitions(rapidflow_apx_orbit_tests PRIVATE APX_ORBIT_TEST_ACCESS=1)
+target_compile_options(rapidflow_apx_orbit_tests PRIVATE -Wall -Wextra)

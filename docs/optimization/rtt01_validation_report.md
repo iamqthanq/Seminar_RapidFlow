@@ -1,0 +1,26 @@
+# RTT-01 validation
+
+Issue #50 starts from `0435e280a738c73ac15925a05d5bb71dddd9dc4a`. Frozen V2 is `4b3f09545b8475b74c1ea145fa85c05313a1e36c`, tree `441c76110a2f2ecc7b5ea47f08428146d82fb969`, executable SHA-256 `af668e4ef065cdda7921a01bf438421cbd36d7fb4d5fbe10b61c3a576db40223`. Its local tag, detached worktree, and artifact identities were verified. The manager-supplied specification was read from the read-only copy in the desktop trash. The SHA-256 matched the supplied digest and the contents matched GitHub Issue #50 byte for byte. A reproducible external bundle is available at `~/Desktop/RapidFlow_RF50_Evidence_20261201_134105_M0qs/`.
+
+| Gate | Result | Verification |
+| --- | --- | --- |
+| G01 identity and preservation | PASS | V1 and V2, pinned upstream, preflight history and checksums of all five required archives. |
+| G02 directed anchors and triples | PASS | Exact typed anchor and bucket membership, including diamond's three separate orbits in one triple. |
+| G03 automorphisms and witnesses | PASS | Independent full-group count, exact membership, canonical representative, each selected witness and inverse. |
+| G04 determinism | PASS | Repeat output byte equality, translated shuffled/reversed inputs, sparse and negative IDs, mixed integer/string labels and all legal k. |
+| G05 bounded preprocessing | PASS | Six configurable caps at zero, exact and one below completion, checked multiplication, stage stops, high-symmetry fallback and native query-size boundary. |
+| G06 failure handling | PASS | Four isolated allocation faults and successful retries, exact implicit-legacy coverage, absent partial results and fail-closed certificates. |
+| G07 oracle and controls | PASS | 216 oracle executions over 40 queries and 72 distinct query/threshold combinations. Twenty-one corruption or stale-key controls. A separate valid split demonstrates the safety certificate's maximality limitation. |
+| G08 runtime preservation | PASS | Twelve binary parity configurations, 42 M0 update checks across both binaries, two inert integration comparisons. |
+| G09 scope | PASS | Optional query-only library, isolated tests and documentation. Existing native executable has no orbit-builder symbol. |
+| G10 evidence | PASS | Final manifest and reproduction commands in the external bundle. |
+
+The six required uniform families produced K2 2/[2], triangle 6/[6], C4 8/[8], diamond 4/[2,4,4], K4 24/[12] and K3,3 72/[18], shown as automorphism count followed by orbit sizes. The oracle verified full membership and every forward and inverse witness. Thirty generated connected graphs used Python seeds 271 and 314. Each case ran in original, shuffled and repeated form at every legal threshold. The isolated C++ target reports 58 successful Release checks, including two inert comparisons. On K8 the default caps stop after 56,316 attempts and 4,096 accepted permutations with no plan. A 256-vertex path with unique labels completes under explicitly larger pair and work limits. A 257-vertex query falls back before allocating the matrix.
+
+The native comparison ran sealed V2 and a fresh Release binary in each configuration. It covered legacy JSON, raw Graph, managed Graph and registered G+S with an explicit query. It included Bare M2 in BOUNDED and finite FULL, performance with PROFILE_OFF, failure rollback, invalid input after a commit, and one M1 smoke case. Comparison excluded only `*_ns` timing and the two child VM peak fields. It preserved tuple order including outer presentation, all retained report fields, lifecycle, counters, graphs, rollback, and delivery. M0 independently verified each valid execution's ordered tuple sets and coordinate meaning. For performance reports it verified update identity and tuples, since graph snapshots are omitted by that purpose. The first parity script incorrectly treated delivered failure records as undelivered. Both binaries agreed in those two cases. The rerun explicitly checked the prior committed prefix, delivered failure record and unattempted suffix. The raw first attempt remains in evidence.
+
+The inert integration directly passed the same original C4 query to the unchanged streaming engine after computing complete metadata or exercising the cap fallback. Each result matched disabled metadata across four updates: insert, duplicate insert, delete and fault-injected insert rollback. Matching tuples, status, graph neighbors and representative search and emission counters agreed. The separate feature-off report comparison covers the full counter payload.
+
+The final isolated metadata suite and all 216 oracle cases passed GCC AddressSanitizer, UndefinedBehaviorSanitizer and LeakSanitizer. The integrated run passes ASan/UBSan with leak detection disabled. With leak detection enabled it reports an existing upstream allocation from `Graph::buildEdgeIndex`, reproduced with metadata explicitly disabled (88 bytes in two allocations). Both logs are retained, and upstream was preserved. Thirteen targeted native and foundation regression invocations passed.
+
+Toolchain and flags are recorded with hashes in the external build provenance. The accepted D-R domain and existing search, reporting and resource semantics remain in force. No runtime gain or novelty result was measured or established.
