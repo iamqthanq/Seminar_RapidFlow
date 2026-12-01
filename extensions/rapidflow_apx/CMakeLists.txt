@@ -36,16 +36,22 @@ set(FOUNDATION_SRCS
     "${RAPIDFLOW_SOURCE_DIR}/utility/graphoperations.cpp"
 )
 
-add_library(rapidflow_apx_foundation STATIC ${FOUNDATION_SRCS})
+# Share the unchanged runtime objects with the isolated orbit fault target.
+add_library(rapidflow_apx_foundation_objects OBJECT ${FOUNDATION_SRCS})
+add_library(rapidflow_apx_foundation STATIC src/query_orbit_plan.cpp)
+target_link_libraries(rapidflow_apx_foundation PRIVATE rapidflow_apx_foundation_objects)
 
+target_compile_options(rapidflow_apx_foundation_objects PRIVATE -O3 -Wall -Wextra)
 target_compile_options(rapidflow_apx_foundation PRIVATE -O3 -Wall -Wextra)
 
 option(APX_RESIDUAL_TEST_TRACE "Compile bounded residual DFS verification hooks" OFF)
 if(APX_RESIDUAL_TEST_TRACE)
+    target_compile_definitions(rapidflow_apx_foundation_objects PUBLIC APX_RESIDUAL_TEST_TRACE)
     target_compile_definitions(rapidflow_apx_foundation PUBLIC APX_RESIDUAL_TEST_TRACE)
 endif()
 
 option(APX_NEIGHBOR_TEST_TRACE "Compile bounded neighbor-buffer trace and fault hooks" OFF)
 if(APX_NEIGHBOR_TEST_TRACE)
+    target_compile_definitions(rapidflow_apx_foundation_objects PUBLIC APX_NEIGHBOR_TEST_TRACE)
     target_compile_definitions(rapidflow_apx_foundation PUBLIC APX_NEIGHBOR_TEST_TRACE)
 endif()
