@@ -19,6 +19,8 @@
 
 namespace rapidflow_apx {
 
+enum class AnchorMode { LEGACY, DM_B };
+
 enum class EngineType {
     M1,
     M2
@@ -42,6 +44,7 @@ struct StreamStepResult {
     std::vector<std::vector<int64_t>> exited_tuples{};
     EngineCounters step_counters{};
     StepProfiling step_profiling{};
+    std::optional<DmBCounters> dm_b;
 };
 
 class ApxStreamingEngine {
@@ -58,6 +61,13 @@ public:
         NeighborMode neighbor_mode = NeighborMode::LEGACY
     );
 
+    ApxStreamingEngine(const ApxStreamingEngine&) = delete;
+    ApxStreamingEngine& operator=(const ApxStreamingEngine&) = delete;
+    ApxStreamingEngine(ApxStreamingEngine&&) = delete;
+    ApxStreamingEngine& operator=(ApxStreamingEngine&&) = delete;
+
+    bool dm_b_active() const noexcept { return dm_b_.has_value(); }
+    const DmBCounters& dm_b_totals() const noexcept { return dm_b_totals_; }
     StreamStepResult execute_step(const UpdateOperation& update, uint32_t step_index);
 
     EngineCounters& get_counters() noexcept { return cumulative_counters_; }
@@ -97,6 +107,18 @@ public:
     const CumulativeProfiling& get_cumulative_profiling() const noexcept { return cumulative_profiling_; }
 
 private:
+    friend struct NativeDmBAccess;
+    friend struct DmBTestAccess;
+    struct DmBPreparation {
+        OrbitReport report;
+        const char* fallback = nullptr;
+        bool integrity_failure = false;
+        size_t scratch_bytes = 0;
+    };
+    DmBPreparation initialize_dm_b();
+    bool dm_b_requested_ = false;
+    std::optional<ApxM2EventEngine::DmBState> dm_b_;
+    DmBCounters dm_b_totals_;
     ApxAuthoritativeGraph& graph_;
     ApxTypedCodec& codec_;
     ApxTupleSink& sink_;

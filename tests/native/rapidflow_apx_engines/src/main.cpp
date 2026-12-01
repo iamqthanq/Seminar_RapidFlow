@@ -148,6 +148,7 @@ int main(int argc, char* argv[]) {
 
     bool seen_engine = false;
     bool seen_workload = false;
+    bool seen_anchor_mode = false;
     bool seen_data_graph = false;
     bool seen_query_graph = false;
     bool seen_stream = false;
@@ -369,6 +370,19 @@ int main(int argc, char* argv[]) {
             // Legacy CLI accepted repeated flags. Validate Graph's CLI after mode resolution.
             repeated_recovery_flag |= opts.continue_on_error;
             opts.continue_on_error = true;
+        } else if (arg == "--anchor-mode") {
+            if (seen_anchor_mode || i + 1 >= argc) {
+                std::cerr << "Error: Duplicate or missing --anchor-mode argument\n";
+                return static_cast<int>(ExitCode::CLI_ARG_ERROR);
+            }
+            seen_anchor_mode = true;
+            std::string mode = argv[++i];
+            if (mode == "legacy") opts.anchor_mode = AnchorMode::LEGACY;
+            else if (mode == "dm-b") opts.anchor_mode = AnchorMode::DM_B;
+            else {
+                std::cerr << "Error: --anchor-mode must be legacy or dm-b\n";
+                return static_cast<int>(ExitCode::CLI_ARG_ERROR);
+            }
         } else if (arg == "--neighbor-mode") {
             if (seen_neighbor_mode) {
                 std::cerr << "Error: Duplicate --neighbor-mode argument\n";
@@ -459,7 +473,7 @@ int main(int argc, char* argv[]) {
                       << "[--execution-purpose <correctness|performance|diagnostic>] [--resource-policy <bounded|full>] "
                       << "[--memory-limit-mib <N|unlimited>] [--wall-timeout-seconds <N|none>] "
                       << "[--max-work <N|unlimited>] [--continue-on-error] [--nlf-mode <none|static|residual>] "
-                      << "[--neighbor-mode <legacy|buffer|merge>] [--max-nlf-memory-mib <MiB>] [--profile] [--profile-output <FILE>] "
+                      << "[--anchor-mode <legacy|dm-b>] [--neighbor-mode <legacy|buffer|merge>] [--max-nlf-memory-mib <MiB>] [--profile] [--profile-output <FILE>] "
                       << "[--max-input-bytes <N>] [--max-line-bytes <N>] [--max-metadata-bytes <N>] [--max-vertices <N>] [--max-edges <N>] [--max-query-vertices <N>] [--max-updates <N>]\n";
             std::cout << "bounded (default): 512 MiB address space, 30 s timeout (1..60), 500000 work cap.\n"
                       << "full: no added memory, timer or canonical work cap unless requested; inherited OS\n"

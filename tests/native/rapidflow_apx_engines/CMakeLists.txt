@@ -55,10 +55,25 @@ target_compile_options(rapidflow_apx_orbit_tests PRIVATE -Wall -Wextra)
 
 # Link shared runtime objects directly. The fault variant is the only orbit implementation here.
 add_executable(rapidflow_apx_orbit_fault_tests src/query_orbit_tests.cpp "${RAPIDFLOW_APX_DIR}/src/query_orbit_plan.cpp")
-target_link_libraries(rapidflow_apx_orbit_fault_tests PRIVATE rapidflow_apx_foundation_objects)
+target_link_libraries(rapidflow_apx_orbit_fault_tests PRIVATE rapidflow_apx_core_objects rapidflow_apx_engine_objects)
 target_compile_definitions(rapidflow_apx_orbit_fault_tests PRIVATE APX_ORBIT_TEST_ACCESS=1)
 target_compile_options(rapidflow_apx_orbit_fault_tests PRIVATE -Wall -Wextra)
 
 foreach(target rapidflow_apx_orbit_tests rapidflow_apx_orbit_fault_tests)
+    target_link_options(${target} PRIVATE "LINKER:-Map,${CMAKE_CURRENT_BINARY_DIR}/${target}.map")
+endforeach()
+
+add_executable(rapidflow_apx_dm_b_tests src/dm_b_tests.cpp src/harness_runner.cpp src/native_input.cpp src/p4b_tests.cpp)
+target_link_libraries(rapidflow_apx_dm_b_tests PRIVATE rapidflow_apx_foundation OpenSSL::Crypto)
+
+add_executable(rapidflow_apx_dm_b_fault_tests
+    src/dm_b_tests.cpp src/dm_b_fault_tests.cpp src/harness_runner.cpp src/native_input.cpp src/p4b_tests.cpp
+    "${RAPIDFLOW_APX_DIR}/src/m2_event_engine.cpp"
+    "${RAPIDFLOW_APX_DIR}/src/streaming_engine.cpp"
+    "${RAPIDFLOW_APX_DIR}/src/query_orbit_plan.cpp"
+)
+target_compile_definitions(rapidflow_apx_dm_b_fault_tests PRIVATE APX_DM_B_TEST_ACCESS=1 APX_ORBIT_TEST_ACCESS=1)
+target_link_libraries(rapidflow_apx_dm_b_fault_tests PRIVATE rapidflow_apx_core_objects OpenSSL::Crypto)
+foreach(target rapidflow_apx_native rapidflow_apx_dm_b_tests rapidflow_apx_dm_b_fault_tests)
     target_link_options(${target} PRIVATE "LINKER:-Map,${CMAKE_CURRENT_BINARY_DIR}/${target}.map")
 endforeach()

@@ -118,6 +118,104 @@ int ApxM2EventEngine::find_frontier_edge(
     return best_frontier_edge;
 }
 
+#ifdef APX_DM_B_TEST_ACCESS
+namespace dm_b_test {
+void before_member(EngineCounters&, size_t&);
+void gather(const uint16_t*&, size_t);
+void member_id(uint32_t&);
+void range(size_t&, size_t&);
+void emit(ApxTupleSink&, std::vector<uint32_t>&);
+void after_emit();
+}
+#endif
+
+namespace {
+
+void orbit_require(bool valid) {
+    if (!valid) throw InvariantViolationException("DM-B metadata invariant");
+}
+
+// Equivalent to QueryOrbitPlan::label_range with bounds checks on the
+// stored IDs before any anchor access. Both indices are already certified
+// on publication, so this remains a logarithmic lookup.
+std::pair<size_t, size_t> checked_label_range(const QueryOrbitPlan& plan, const LabelTriple& labels) {
+    const auto* ids = plan.by_label_triple();
+    const auto* end = ids + plan.anchor_count();
+    const auto key = [&](uint32_t id) -> const LabelTriple& {
+        orbit_require(id < plan.anchor_count());
+        return plan.anchors()[id].labels;
+    };
+    const auto* first = std::lower_bound(ids, end, labels,
+        [&](uint32_t id, const LabelTriple& value) { return key(id) < value; });
+    const auto* last = std::upper_bound(first, end, labels,
+        [&](const LabelTriple& value, uint32_t id) { return value < key(id); });
+    return {static_cast<size_t>(first - ids), static_cast<size_t>(last - ids)};
+}
+
+class DmBTimer {
+public:
+    DmBTimer(DiagnosticCounter& target, bool enabled)
+        : target_(target), enabled_(enabled), start_(enabled ? ProfilingClock::now() : ProfilingTimePoint{}) {}
+    ~DmBTimer() {
+        if (enabled_) target_ += std::chrono::duration_cast<ProfilingNanoseconds>(
+            ProfilingClock::now() - start_).count();
+    }
+private:
+    DiagnosticCounter& target_;
+    bool enabled_;
+    ProfilingTimePoint start_;
+};
+
+} // namespace
+
+void ApxM2EventEngine::emit_expansion(Expansion& orbit, const std::vector<uint32_t>& mapping,
+                                     ApxTupleSink& sink, EngineCounters& counters, bool profile) {
+    auto& stats = orbit.state.step;
+    DmBTimer timer(stats.expansion_ns, profile);
+    ++stats.leaves;
+    auto n = orbit.plan.vertex_count();
+    auto& scratch = orbit.state.scratch;
+    orbit_require(mapping.size() == n && scratch.size() == n && orbit.begin < orbit.end &&
+                  orbit.end <= orbit.plan.anchor_count());
+    for (size_t pos = orbit.begin; pos < orbit.end; ++pos) {
+#ifdef APX_DM_B_TEST_ACCESS
+        dm_b_test::before_member(counters, n);
+#endif
+        if (n > (UINT64_MAX - 1) / 4) throw WorkBudgetExceededException("DM-B expansion charge overflow");
+        counters.charge_work();
+        ++stats.visits;
+        auto member = orbit.plan.by_orbit()[pos];
+#ifdef APX_DM_B_TEST_ACCESS
+        dm_b_test::member_id(member);
+#endif
+        orbit_require(member < orbit.plan.anchor_count() &&
+                      orbit.plan.representatives()[member] == orbit.representative);
+        const uint16_t* inverse;
+        try {
+            inverse = orbit.plan.inverse(member);
+        } catch (const std::out_of_range&) {
+            throw InvariantViolationException("DM-B missing inverse witness");
+        }
+        counters.charge_work(4 * static_cast<uint64_t>(n) + 1);
+#ifdef APX_DM_B_TEST_ACCESS
+        dm_b_test::gather(inverse, n);
+#endif
+        for (size_t u = 0; u < n; ++u) {
+            orbit_require(inverse[u] < n);
+            scratch[u] = mapping[inverse[u]];
+        }
+#ifdef APX_DM_B_TEST_ACCESS
+        dm_b_test::emit(sink, scratch);
+#else
+        sink.emit_mapping(scratch);
+#endif
+        ++stats.staged;
+#ifdef APX_DM_B_TEST_ACCESS
+        dm_b_test::after_emit();
+#endif
+    }
+}
+
 uint64_t ApxM2EventEngine::search_event(
     const ApxQueryPlan& query_plan,
     const ApxAuthoritativeGraph& snapshot,
@@ -132,6 +230,24 @@ uint64_t ApxM2EventEngine::search_event(
     const ApxQuerySignatures* signatures,
     NeighborMode neighbor_mode
 ) {
+    return search_event_impl(query_plan, snapshot, u_upd, v_upd, label_upd, sink, counters,
+                             profiler, nlf_mode, nlf_index, signatures, neighbor_mode, nullptr);
+}
+
+uint64_t ApxM2EventEngine::search_event_impl(
+    const ApxQueryPlan& query_plan,
+    const ApxAuthoritativeGraph& snapshot,
+    uint32_t u_upd,
+    uint32_t v_upd,
+    uint32_t label_upd,
+    ApxTupleSink& sink,
+    EngineCounters& counters,
+    StepProfiling* profiler,
+    NlfMode nlf_mode,
+    const ApxNlfIndex* nlf_index,
+    const ApxQuerySignatures* signatures,
+    NeighborMode neighbor_mode, DmBState* dm_b
+) {
     if ((neighbor_mode == NeighborMode::BUFFER || neighbor_mode == NeighborMode::MERGE) && nlf_mode != NlfMode::NONE) {
         throw EngineException("Neighbor BUFFER/MERGE requires NLF NONE");
     }
@@ -142,8 +258,23 @@ uint64_t ApxM2EventEngine::search_event(
         return 0;
     }
 
+    const QueryOrbitPlan* plan = nullptr;
+    size_t lo = 0, hi = 0;
+    LabelTriple triple{};
     const auto& candidate_edges = query_plan.get_edges_with_label(label_upd);
-    if (candidate_edges.empty()) {
+    if (dm_b) {
+        DmBTimer timer(dm_b->step.dispatch_ns, profiler != nullptr);
+        plan = dm_b->metadata.usable_plan();
+        orbit_require(plan && plan->vertex_count() == num_q && plan->anchor_count() == 2ull * num_m &&
+                      dm_b->scratch.size() == num_q && plan->anchors() && plan->by_label_triple() &&
+                      plan->by_orbit() && plan->representatives());
+        counters.charge_work();
+        triple = {snapshot.get_vertex_label(u_upd), label_upd, snapshot.get_vertex_label(v_upd)};
+        std::tie(lo, hi) = checked_label_range(*plan, triple);
+        orbit_require(lo <= hi && hi <= plan->anchor_count());
+        dm_b->step.compatible += hi - lo;
+        if (lo == hi) return 0;
+    } else if (candidate_edges.empty()) {
         return 0;
     }
 
@@ -165,6 +296,94 @@ uint64_t ApxM2EventEngine::search_event(
         pool = &pool_storage.emplace(num_q, query_plan.get_k());
     }
     uint64_t initial_emissions = sink.raw_emissions();
+
+    const auto launch = [&](uint32_t edge_idx, uint32_t qa, uint32_t qb,
+                            uint32_t pa, uint32_t pb, Expansion* expansion) {
+        // Initialize anchor state
+        mapping[qa] = pa;
+        mapping[qb] = pb;
+        used_data[pa] = true;
+        used_data[pb] = true;
+        status[edge_idx] = EdgeCommitment::PRESENT;
+        APX_TRACE_RESIDUAL(ANCHOR, 0, edge_idx, qa, pa, true);
+        APX_TRACE_NEIGHBOR(ANCHOR, 0, 2, 0, edge_idx, pa, nullptr, 0);
+
+        dfs_m2(
+            mapping,
+            used_data,
+            status,
+            0, // missing_count
+            2, // assigned_count
+            query_plan,
+            snapshot,
+            sink,
+            counters,
+            profiler,
+            nlf_mode,
+            nlf_index,
+            signatures,
+            residual,
+            pool,
+            0,
+            neighbor_mode, expansion
+        );
+
+        // Undo anchor state
+        status[edge_idx] = EdgeCommitment::UNKNOWN;
+        used_data[pa] = false;
+        used_data[pb] = false;
+        mapping[qa] = UNASSIGNED;
+        mapping[qb] = UNASSIGNED;
+        APX_TRACE_RESIDUAL(ANCHOR_RESTORED, 0, edge_idx, qa, pa, true);
+        APX_TRACE_NEIGHBOR(ANCHOR_END, 0, 0, 0, edge_idx, pa, nullptr, 0);
+    };
+
+    if (dm_b) {
+        const auto count = plan->anchor_count();
+        const auto* members = plan->by_orbit();
+        const auto* reps = plan->representatives();
+        for (size_t pos = lo; pos < hi; ++pos) {
+            uint32_t id;
+            size_t begin, end;
+            {
+                DmBTimer timer(dm_b->step.dispatch_ns, profiler != nullptr);
+                counters.charge_work();
+                id = plan->by_label_triple()[pos];
+                orbit_require(id < count && reps[id] < count && plan->anchors()[id].labels == triple &&
+                              reps[reps[id]] == reps[id]);
+                if (reps[id] != id) continue;
+                counters.charge_work();
+                auto key = [&](uint32_t member) {
+                    orbit_require(member < count && reps[member] < count);
+                    return reps[member];
+                };
+                const auto* first = std::lower_bound(members, members + count, id,
+                    [&](uint32_t member, uint32_t value) { return key(member) < value; });
+                const auto* last = std::upper_bound(first, members + count, id,
+                    [&](uint32_t value, uint32_t member) { return value < key(member); });
+                begin = first - members;
+                end = last - members;
+#ifdef APX_DM_B_TEST_ACCESS
+                dm_b_test::range(begin, end);
+#endif
+                orbit_require(begin < end && end <= count && key(members[begin]) == id);
+            }
+            const auto& a = plan->anchors()[id];
+            orbit_require(a.source < num_q && a.target < num_q && a.source != a.target &&
+                          a.edge_index < num_m);
+            const auto& edge = query_plan.get_edge(a.edge_index);
+            orbit_require(((edge.u == a.source && edge.v == a.target) ||
+                           (edge.v == a.source && edge.u == a.target)) &&
+                          edge.label == label_upd &&
+                          query_plan.get_vertex_label(a.source) == snapshot.get_vertex_label(u_upd) &&
+                          query_plan.get_vertex_label(a.target) == snapshot.get_vertex_label(v_upd));
+            Expansion context{*dm_b, *plan, id, begin, end};
+            counters.charge_work();
+            ++counters.anchors_started;
+            launch(a.edge_index, a.source, a.target, u_upd, v_upd, &context);
+        }
+        return sink.raw_emissions() - initial_emissions;
+    }
 
     for (uint32_t edge_idx : candidate_edges) {
         const auto& q_edge = query_plan.get_edge(edge_idx);
@@ -210,43 +429,7 @@ uint64_t ApxM2EventEngine::search_event(
             counters.anchors_started++;
             counters.charge_work();
 
-            // Initialize anchor state
-            mapping[qa] = pa;
-            mapping[qb] = pb;
-            used_data[pa] = true;
-            used_data[pb] = true;
-            status[edge_idx] = EdgeCommitment::PRESENT;
-            APX_TRACE_RESIDUAL(ANCHOR, 0, edge_idx, qa, pa, true);
-            APX_TRACE_NEIGHBOR(ANCHOR, 0, 2, 0, edge_idx, pa, nullptr, 0);
-
-            dfs_m2(
-                mapping,
-                used_data,
-                status,
-                0, // missing_count
-                2, // assigned_count
-                query_plan,
-                snapshot,
-                sink,
-                counters,
-                profiler,
-                nlf_mode,
-                nlf_index,
-                signatures,
-                residual,
-                pool,
-                0,
-                neighbor_mode
-            );
-
-            // Undo anchor state
-            status[edge_idx] = EdgeCommitment::UNKNOWN;
-            used_data[pa] = false;
-            used_data[pb] = false;
-            mapping[qa] = UNASSIGNED;
-            mapping[qb] = UNASSIGNED;
-            APX_TRACE_RESIDUAL(ANCHOR_RESTORED, 0, edge_idx, qa, pa, true);
-            APX_TRACE_NEIGHBOR(ANCHOR_END, 0, 0, 0, edge_idx, pa, nullptr, 0);
+            launch(edge_idx, qa, qb, pa, pb, nullptr);
         }
     }
 
@@ -270,7 +453,7 @@ void ApxM2EventEngine::dfs_m2(
     ApxResidualMissingState* residual,
     ApxNeighborBufferPool* pool,
     size_t depth,
-    NeighborMode neighbor_mode
+    NeighborMode neighbor_mode, Expansion* expansion
 ) {
     auto* slot = pool ? &pool->at(depth) : nullptr;
     APX_TRACE_NEIGHBOR(DFS, depth, assigned_count, missing_count, UNASSIGNED, UNASSIGNED, slot, 0);
@@ -310,6 +493,10 @@ void ApxM2EventEngine::dfs_m2(
 
         // Strict event boundary lemma: |R| == k
         if (missing_count == k) {
+            if (expansion) {
+                emit_expansion(*expansion, mapping, sink, counters, profiler != nullptr);
+                return;
+            }
             sink.emit_mapping(mapping);
             counters.raw_emissions++;
             APX_TRACE_NEIGHBOR(EMIT, depth, assigned_count, missing_count, UNASSIGNED, UNASSIGNED, nullptr, 0);
@@ -484,7 +671,7 @@ void ApxM2EventEngine::dfs_m2(
                 residual,
                 pool,
                 depth + 1,
-                neighbor_mode
+                neighbor_mode, expansion
             );
             APX_TRACE_NEIGHBOR(PRESENT_RETURN, depth, assigned_count, missing_count, e, cand, &candidates, 0);
             APX_TRACE_RESIDUAL(CHILD_RETURN, missing_count, e, v_q, cand, true);
@@ -542,7 +729,7 @@ void ApxM2EventEngine::dfs_m2(
             residual,
             pool,
             depth + 1,
-            neighbor_mode
+            neighbor_mode, expansion
         );
         APX_TRACE_NEIGHBOR(MISSING_RETURN, depth, assigned_count, new_missing_count, e, UNASSIGNED, &candidates, 0);
     }

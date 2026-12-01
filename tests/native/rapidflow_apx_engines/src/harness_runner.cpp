@@ -32,6 +32,15 @@
 
 namespace rapidflow_apx {
 
+struct NativeDmBAccess {
+    static auto initialize(ApxStreamingEngine& engine) { return engine.initialize_dm_b(); }
+};
+
+namespace {
+struct DmBInitIntegrityFailure {};
+}
+
+
 const char* execution_purpose_name(ExecutionPurpose purpose) noexcept {
     switch (purpose) {
         case ExecutionPurpose::CORRECTNESS: return "correctness";
@@ -729,12 +738,64 @@ void attach_measurement_metadata(
 
 } // namespace
 
+static json::Value dm_b_counters(const DmBCounters& counters, DiagnosticCounter launches, bool profile) {
+    auto out = json::Value::make_object();
+    out["compatible_directed_anchors"] = counter_json(counters.compatible);
+    out["representative_launches"] = counter_json(launches);
+    out["representative_leaves"] = counter_json(counters.leaves);
+    out["member_visits"] = counter_json(counters.visits);
+    out["expanded_mappings_staged"] = counter_json(counters.staged);
+    if (profile) {
+        out["dispatch_ns"] = counter_json(counters.dispatch_ns);
+        out["expansion_ns"] = counter_json(counters.expansion_ns);
+    }
+    return out;
+}
+
+static void describe_orbit_report(json::Value& dm, const OrbitReport& report) {
+    const char* statuses[] = {"DISABLED", "COMPLETE", "FALLBACK_CAP",
+                              "FALLBACK_OPTIONAL_ALLOCATION", "INTEGRITY_FAILURE"};
+    const char* stages[] = {"NONE", "QUERY", "ENUMERATION", "PARTITION", "WITNESSES", "CERTIFICATE"};
+    const char* caps[] = {"NONE", "QUERY_VERTICES", "ASSIGNMENTS", "AUTOMORPHISMS", "PAIR_CHECKS",
+                          "ANCHOR_IMAGES", "WORK", "BYTES"};
+    dm["metadata_status"] = json::Value(statuses[static_cast<size_t>(report.status)]);
+    dm["stage"] = json::Value(stages[static_cast<size_t>(report.stage)]);
+    dm["cap"] = json::Value(caps[static_cast<size_t>(report.cap)]);
+    auto limits = json::Value::make_object();
+    limits["max_query_vertices"] = unsigned_json(OrbitLimits::max_query_vertices);
+    limits["assignments"] = unsigned_json(report.limits.assignments);
+    limits["automorphisms"] = unsigned_json(report.limits.automorphisms);
+    limits["pair_checks"] = unsigned_json(report.limits.pair_checks);
+    limits["anchor_images"] = unsigned_json(report.limits.anchor_images);
+    limits["work"] = unsigned_json(report.limits.work);
+    limits["bytes"] = unsigned_json(report.limits.bytes);
+    dm["limits"] = std::move(limits);
+    auto counts = json::Value::make_object();
+    counts["assignments"] = unsigned_json(report.assignments);
+    counts["automorphisms"] = unsigned_json(report.automorphisms);
+    counts["pair_checks"] = unsigned_json(report.pair_checks);
+    counts["anchor_images"] = unsigned_json(report.anchor_images);
+    counts["work"] = unsigned_json(report.work);
+    counts["peak_bytes"] = unsigned_json(report.peak_bytes);
+    dm["counts"] = std::move(counts);
+}
+
 int run_workload_with_options(
     const HarnessOptions& requested_opts,
     BoundaryObserverFn observer,
     void* observer_ctx
 ) {
     HarnessOptions opts = requested_opts;
+    const bool request_dm_b = opts.anchor_mode == AnchorMode::DM_B;
+    if (opts.anchor_mode != AnchorMode::LEGACY && !request_dm_b) {
+        std::cerr << "Invalid anchor mode\n";
+        return static_cast<int>(ExitCode::CLI_ARG_ERROR);
+    }
+    if (request_dm_b && (opts.engine_str != "m2" || opts.nlf_mode != NlfMode::NONE ||
+                         opts.neighbor_mode != NeighborMode::LEGACY || opts.validate_only)) {
+        std::cerr << "DM-B requires matching with M2, NLF NONE and neighbor LEGACY\n";
+        return static_cast<int>(ExitCode::CLI_ARG_ERROR);
+    }
     if (opts.output_path.empty()) {
         std::cerr << "Error: --output is required.\n";
         return static_cast<int>(ExitCode::CLI_ARG_ERROR);
@@ -848,6 +909,20 @@ int run_workload_with_options(
     exec_init["failed_steps"] = json::Value(static_cast<int64_t>(0));
     exec_init["unattempted_steps"] = json::Value(static_cast<int64_t>(0));
     root_out["execution"] = exec_init;
+    if (request_dm_b) {
+        auto dm = json::Value::make_object();
+        dm["schema_version"] = json::Value(1);
+        dm["requested_mode"] = json::Value("dm-b");
+        dm["effective_mode"] = json::Value();
+        dm["metadata_status"] = json::Value("NOT_ATTEMPTED");
+        for (const char* key : {"stage", "cap", "limits", "counts", "fallback_reason", "cumulative_counters"}) {
+            dm[key] = json::Value();
+        }
+        dm["scratch_bytes"] = json::Value(0);
+        dm["work_schedule_version"] = json::Value("dm-b-work-v1");
+        dm["counters_available"] = json::Value(false);
+        root_out["dm_b"] = std::move(dm);
+    }
 
     root_out["work_budget"] = report_work_budget(resources, opts);
     if (resources.full) root_out["resource_policy"] = report_full_resources(resources, opts, legacy_json);
@@ -1075,11 +1150,12 @@ int run_workload_with_options(
 
         std::vector<uint32_t> canonical_order = codec.get_query_canonical_order();
 
-        ApxQueryPlan query_plan;
-        query_plan.build(num_q, q_dense_vlabels, q_dense_edges, canonical_order, k);
-        if (input.provenance.has_expected_lambda && query_plan.get_lambda() != input.provenance.expected_lambda) {
+        ApxQueryPlan query_builder;
+        query_builder.build(num_q, q_dense_vlabels, q_dense_edges, canonical_order, k);
+        if (input.provenance.has_expected_lambda && query_builder.get_lambda() != input.provenance.expected_lambda) {
             throw std::invalid_argument("Manifest lambda does not match native query plan");
         }
+        const ApxQueryPlan query_plan(std::move(query_builder));
         if (!legacy_json) root_out["query_plan_status"] = json::Value("PASS");
         input_phase = "ENGINE_INIT";
         ProfilingTimePoint qp_t1 = ProfilingClock::now();
@@ -1096,6 +1172,27 @@ int run_workload_with_options(
             opts.nlf_mode, max_nlf_memory_bytes, opts.neighbor_mode
         );
         streaming_engine.set_profiling_enabled(profiling_enabled);
+        const char* dm_b_fallback = nullptr;
+        if (request_dm_b) {
+            const auto prep_start = profiling_enabled ? ProfilingClock::now() : ProfilingTimePoint{};
+            const auto prep = NativeDmBAccess::initialize(streaming_engine);
+            const auto prep_ns = profiling_enabled ? std::chrono::duration_cast<ProfilingNanoseconds>(
+                ProfilingClock::now() - prep_start).count() : 0;
+            auto& dm = root_out["dm_b"];
+            describe_orbit_report(dm, prep.report);
+            if (profiling_enabled) dm["metadata_prepare_ns"] = unsigned_json(prep_ns);
+            if (prep.integrity_failure) {
+                const auto total = legacy_json ? root_in["updates"].as_array().size() : input.updates.size();
+                root_out["execution"]["total_steps"] = unsigned_json(total);
+                root_out["execution"]["unattempted_steps"] = unsigned_json(total);
+                throw DmBInitIntegrityFailure{};
+            }
+            dm_b_fallback = prep.fallback;
+            dm["effective_mode"] = json::Value(dm_b_fallback ? "legacy" : "dm-b");
+            dm["scratch_bytes"] = unsigned_json(prep.scratch_bytes);
+            if (dm_b_fallback) dm["fallback_reason"] = json::Value(dm_b_fallback);
+            dm["counters_available"] = json::Value(streaming_engine.dm_b_active());
+        }
         ProfilingTimePoint eng_t1 = ProfilingClock::now();
         run_profiling.engine_and_nlf_init_ns = std::chrono::duration_cast<ProfilingNanoseconds>(eng_t1 - eng_t0).count();
         macro_timing.engine_and_nlf_init_ns = run_profiling.engine_and_nlf_init_ns;
@@ -1111,6 +1208,10 @@ int run_workload_with_options(
         root_out["requested_nlf_mode"] = json::Value(nlf_mode_name(streaming_engine.get_requested_nlf_mode()));
         root_out["effective_nlf_mode"] = json::Value(nlf_mode_name(streaming_engine.get_effective_nlf_mode()));
         root_out["configuration_status"] = json::Value(streaming_engine.get_configuration_status());
+        if (dm_b_fallback) {
+            root_out["configuration_status"] = json::Value("REQUESTED_CONFIGURATION_UNAVAILABLE");
+            root_out["fallback_reason"] = json::Value(dm_b_fallback);
+        }
         if (!streaming_engine.get_fallback_reason().empty()) {
             root_out["fallback_reason"] = json::Value(streaming_engine.get_fallback_reason());
         }
@@ -1267,6 +1368,8 @@ int run_workload_with_options(
                 const char* execution_status = nullptr;
                 const char* delivery_stage = nullptr;
                 bool committed = false;
+                std::optional<DmBCounters> dm_b_step;
+                DiagnosticCounter dm_b_launches;
                 bool failed = false;
                 ++attempted_steps;
                 using FaultPoint = ApxTransactionManager::FaultPoint;
@@ -1283,6 +1386,10 @@ int run_workload_with_options(
 
                     has_active_fault = apply_fault_hooks(fault);
                     StreamStepResult step_res = execute_update(upd, step_idx);
+                    if (step_res.dm_b) {
+                        dm_b_step = step_res.dm_b;
+                        dm_b_launches = step_res.step_counters.anchors_started;
+                    }
                     committed = step_res.committed;
                     if (committed) ++committed_steps;
                     execution_status = step_status_to_string(step_res.status);
@@ -1304,6 +1411,8 @@ int run_workload_with_options(
 
                     json::Value step_cnt = json::Value::make_object();
                     populate_counters_json(step_cnt, step_res.step_counters, engine_type);
+                    if (step_res.dm_b) step_json["dm_b"] = dm_b_counters(
+                        *step_res.dm_b, step_res.step_counters.anchors_started, profiling_enabled);
                     step_json["step_counters"] = step_cnt;
 
                     json::Value c_state = json::Value::make_object();
@@ -1356,6 +1465,7 @@ int run_workload_with_options(
                         failure_record["delivery_stage"] = json::Value(delivery_stage ? delivery_stage : "RESULT_JSON");
                         failure_record["error"] = json::Value(delivery_error);
                         failure_record["error_category"] = json::Value("RESULT_DELIVERY_ERROR");
+                        if (dm_b_step) failure_record["dm_b"] = dm_b_counters(*dm_b_step, dm_b_launches, profiling_enabled);
                         if (fault.rfind("REPORT_", 0) == 0) {
                             notify_observer(observer, MeasurementStage::CONSTRUCT_GRAPH_DIAGNOSTICS, step_idx, observer_ctx);
                             failure_record["graph_state"] = build_graph_state_json(graph, codec);
@@ -1410,6 +1520,8 @@ int run_workload_with_options(
             const auto& counters = streaming_engine.get_cumulative_counters();
             json::Value cnt_json = json::Value::make_object();
             populate_counters_json(cnt_json, counters, engine_type);
+            if (streaming_engine.dm_b_active()) root_out["dm_b"]["cumulative_counters"] = dm_b_counters(
+                streaming_engine.dm_b_totals(), counters.anchors_started, profiling_enabled);
             cnt_json["raw_emissions"] = counter_json(sink.raw_emissions());
             cnt_json["unique_emissions"] = counter_json(sink.unique_emissions());
             cnt_json["committed_emissions"] = counter_json(sink.committed_emissions());
@@ -1602,6 +1714,8 @@ int run_workload_with_options(
 
                     json::Value step_cnt = json::Value::make_object();
                     populate_counters_json(step_cnt, rstep.step_res.step_counters, engine_type);
+                    if (rstep.step_res.dm_b) step_json["dm_b"] = dm_b_counters(
+                        *rstep.step_res.dm_b, rstep.step_res.step_counters.anchors_started, profiling_enabled);
                     step_json["step_counters"] = std::move(step_cnt);
 
                     if (profiling_enabled) {
@@ -1634,6 +1748,8 @@ int run_workload_with_options(
                     failure_record["delivery_stage"] = json::Value(delivery_stage ? delivery_stage : "RESULT_JSON");
                     failure_record["error"] = json::Value(delivery_error);
                     failure_record["error_category"] = json::Value("RESULT_DELIVERY_ERROR");
+                    if (rstep.has_step_res && rstep.step_res.dm_b) failure_record["dm_b"] = dm_b_counters(
+                        *rstep.step_res.dm_b, rstep.step_res.step_counters.anchors_started, profiling_enabled);
                     serialized_steps.push_back(json::serialize(failure_record, 0));
                 }
             }
@@ -1655,6 +1771,8 @@ int run_workload_with_options(
             const auto& counters = streaming_engine.get_cumulative_counters();
             json::Value cnt_json = json::Value::make_object();
             populate_counters_json(cnt_json, counters, engine_type);
+            if (streaming_engine.dm_b_active()) root_out["dm_b"]["cumulative_counters"] = dm_b_counters(
+                streaming_engine.dm_b_totals(), counters.anchors_started, profiling_enabled);
             cnt_json["raw_emissions"] = counter_json(sink.raw_emissions());
             cnt_json["unique_emissions"] = counter_json(sink.unique_emissions());
             cnt_json["committed_emissions"] = counter_json(sink.committed_emissions());
@@ -1722,6 +1840,12 @@ int run_workload_with_options(
             macro_timing.reporting_wall_ns = std::chrono::duration_cast<ProfilingNanoseconds>(report_t1 - report_t0).count();
             notify_observer(observer, MeasurementStage::REPORTING_END, 0, observer_ctx);
         }
+    } catch (const DmBInitIntegrityFailure&) {
+        root_out["status"] = json::Value("FAIL");
+        root_out["failure_phase"] = json::Value("ENGINE_INIT");
+        root_out["error_category"] = json::Value("INVARIANT_VIOLATION");
+        root_out["error_message"] = json::Value("DM-B metadata failed integrity validation");
+        final_exit_code = ExitCode::STEP_FAILURE;
     } catch (const NativeResourceLimitException& e) {
         root_out["error_category"] = json::Value("RESOURCE_LIMIT_ERROR");
         root_out["error_message"] = json::Value(e.what());

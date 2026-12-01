@@ -7,6 +7,7 @@
 #include <functional>
 #endif
 #include "rapidflow_apx/query_plan.h"
+#include "rapidflow_apx/query_orbit_plan.h"
 #include "rapidflow_apx/authoritative_graph.h"
 #include "rapidflow_apx/tuple_sink.h"
 #include "rapidflow_apx/engine_counters.h"
@@ -79,6 +80,19 @@ struct NeighborTrace {
 };
 #endif
 
+struct DmBCounters {
+    DiagnosticCounter compatible{}, leaves{}, visits{}, staged{};
+    DiagnosticCounter dispatch_ns{}, expansion_ns{};
+    void accumulate(const DmBCounters& other) noexcept {
+        compatible += other.compatible;
+        leaves += other.leaves;
+        visits += other.visits;
+        staged += other.staged;
+        dispatch_ns += other.dispatch_ns;
+        expansion_ns += other.expansion_ns;
+    }
+};
+
 class ApxM2EventEngine {
 public:
     static constexpr uint32_t UNASSIGNED = 0xFFFFFFFF;
@@ -128,6 +142,34 @@ public:
     );
 
 private:
+    friend class ApxStreamingEngine;
+    struct DmBState {
+        QueryOrbitResult metadata;
+        std::vector<uint32_t> scratch;
+        DmBCounters step;
+    };
+    struct Expansion {
+        DmBState& state;
+        const QueryOrbitPlan& plan;
+        uint32_t representative;
+        size_t begin, end;
+    };
+    static void emit_expansion(Expansion&, const std::vector<uint32_t>&, ApxTupleSink&,
+                               EngineCounters&, bool profile);
+    uint64_t search_event_impl(
+        const ApxQueryPlan& query_plan,
+        const ApxAuthoritativeGraph& snapshot,
+        uint32_t u_upd,
+        uint32_t v_upd,
+        uint32_t label_upd,
+        ApxTupleSink& sink,
+        EngineCounters& counters,
+        StepProfiling* profiler,
+        NlfMode nlf_mode,
+        const ApxNlfIndex* nlf_index,
+        const ApxQuerySignatures* signatures,
+        NeighborMode neighbor_mode, DmBState* dm_b
+    );
     M2FaultHook fault_hook_{M2FaultHook::NONE};
 #ifdef APX_RESIDUAL_TEST_TRACE
     ResidualObserver residual_observer_;
@@ -154,7 +196,7 @@ private:
         ApxResidualMissingState* residual,
         ApxNeighborBufferPool* pool,
         size_t depth,
-        NeighborMode neighbor_mode = NeighborMode::LEGACY
+        NeighborMode neighbor_mode, Expansion* expansion
     );
 };
 

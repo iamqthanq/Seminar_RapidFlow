@@ -30,28 +30,30 @@ set(FOUNDATION_SRCS
     src/nlf_index.cpp
     src/residual_nlf_state.cpp
     src/m1_enum_engine.cpp
-    src/m2_event_engine.cpp
-    src/streaming_engine.cpp
     "${RAPIDFLOW_SOURCE_DIR}/graph/graph.cpp"
     "${RAPIDFLOW_SOURCE_DIR}/utility/graphoperations.cpp"
 )
 
 # Share the unchanged runtime objects with the isolated orbit fault target.
-add_library(rapidflow_apx_foundation_objects OBJECT ${FOUNDATION_SRCS})
+add_library(rapidflow_apx_core_objects OBJECT ${FOUNDATION_SRCS})
+add_library(rapidflow_apx_engine_objects OBJECT src/m2_event_engine.cpp src/streaming_engine.cpp)
 add_library(rapidflow_apx_foundation STATIC src/query_orbit_plan.cpp)
-target_link_libraries(rapidflow_apx_foundation PRIVATE rapidflow_apx_foundation_objects)
+target_link_libraries(rapidflow_apx_foundation PRIVATE rapidflow_apx_core_objects rapidflow_apx_engine_objects)
 
-target_compile_options(rapidflow_apx_foundation_objects PRIVATE -O3 -Wall -Wextra)
+target_compile_options(rapidflow_apx_core_objects PRIVATE -O3 -Wall -Wextra)
+target_compile_options(rapidflow_apx_engine_objects PRIVATE -O3 -Wall -Wextra)
 target_compile_options(rapidflow_apx_foundation PRIVATE -O3 -Wall -Wextra)
 
 option(APX_RESIDUAL_TEST_TRACE "Compile bounded residual DFS verification hooks" OFF)
 if(APX_RESIDUAL_TEST_TRACE)
-    target_compile_definitions(rapidflow_apx_foundation_objects PUBLIC APX_RESIDUAL_TEST_TRACE)
+    target_compile_definitions(rapidflow_apx_core_objects PUBLIC APX_RESIDUAL_TEST_TRACE)
+    target_compile_definitions(rapidflow_apx_engine_objects PUBLIC APX_RESIDUAL_TEST_TRACE)
     target_compile_definitions(rapidflow_apx_foundation PUBLIC APX_RESIDUAL_TEST_TRACE)
 endif()
 
 option(APX_NEIGHBOR_TEST_TRACE "Compile bounded neighbor-buffer trace and fault hooks" OFF)
 if(APX_NEIGHBOR_TEST_TRACE)
-    target_compile_definitions(rapidflow_apx_foundation_objects PUBLIC APX_NEIGHBOR_TEST_TRACE)
+    target_compile_definitions(rapidflow_apx_core_objects PUBLIC APX_NEIGHBOR_TEST_TRACE)
+    target_compile_definitions(rapidflow_apx_engine_objects PUBLIC APX_NEIGHBOR_TEST_TRACE)
     target_compile_definitions(rapidflow_apx_foundation PUBLIC APX_NEIGHBOR_TEST_TRACE)
 endif()
