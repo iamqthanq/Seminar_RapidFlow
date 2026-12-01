@@ -1,7 +1,7 @@
 """Bounded RF52 correctness comparison with independent M0 and frozen native binaries."""
 import argparse
 import csv
-from itertools import combinations, product
+from itertools import combinations, permutations, product
 import json
 from pathlib import Path
 import subprocess
@@ -74,6 +74,124 @@ def extra_fixtures():
                list(reversed(asymmetric[1:])), asymmetric, (1, 0, 0))
 
 
+
+# Counts derived from the labeled query automorphisms and checked against
+# both the native counters and the independent before/after M0 events.
+REVIEW_COUNTS = {
+    "TYPED_MIX": (4, 1, 1, 4, 4),
+    "TYPED_UNICODE": (2, 1, 1, 2, 2),
+    "UNICODE_EXACT": (2, 1, 1, 2, 2),
+    "SPARSE_RAW": (12, 1, 2, 24, 24),
+}
+
+
+def review_fixtures():
+    cycle = [(0, 1), (1, 2), (2, 3), (0, 3)]
+    mixed = [(*edge, 0) for edge in cycle] + [(0, 2, "0"), (1, 3, "0")]
+    sparse = [(*edge, 0) for edge in combinations(range(4), 2)]
+    forms = [
+        ("TYPED_MIX", (0, 1, 2, 3), (0, "0", 0, "0"), mixed),
+        ("SPARSE_RAW", (-9, 8, 81, 1000), (0, 0, 0, 0), sparse),
+    ]
+    for name, near, far in (("TYPED_UNICODE", "東京", "京都"),
+                            ("UNICODE_EXACT", "Å", "A\u030A")):
+        forms.append((name, (-9, 8, 81, 1000), (near, near, far, far),
+                      [(u, v, near if index % 2 == 0 else far)
+                       for index, (u, v) in enumerate(cycle)]))
+    data_ids = (-7, 10, 42, 900)
+    for name, query_ids, labels, edges in forms:
+        for reverse in (False, True):
+            u, v = (10, -7) if reverse else (-7, 10)
+            yield {
+                "case_id": name + ("_rev" if reverse else ""),
+                "k": 0,
+                "query": as_graph([(query_ids[i], labels[i]) for i in (2, 0, 3, 1)],
+                                  [(query_ids[b], query_ids[a], l) for a, b, l in reversed(edges)]),
+                "initial_graph": as_graph([(data_ids[i], labels[i]) for i in (3, 1, 0, 2)],
+                                          [(data_ids[b], data_ids[a], l) for a, b, l in reversed(edges[1:])]),
+                "updates": [apx_update("+", u, v, edges[0][2]), apx_update("-", v, u, edges[0][2])],
+            }
+
+
+def invalid_delete_fixtures():
+    for kind in ("absent", "wrong_label"):
+        for reverse in (False, True):
+            work = fixture("K4", 0)
+            work["case_id"] = f"INVALID_DELETE_{kind}_{'rev' if reverse else 'fwd'}"
+            work["initial_graph"]["vertices"] += [{"id": 1201, "label": 2}, {"id": 2002, "label": 2}]
+            if kind == "absent":
+                before = apx_update("+", 1201, 2002, 1)
+                deleted = (-7, 10, 0)
+                recovery = work["updates"][0]
+            else:
+                # Make the wrong label known without changing any K4 match.
+                work["initial_graph"]["edges"].append({"u": 1201, "v": 2002, "label": 1})
+                before, recovery = work["updates"]
+                deleted = (-7, 42, 1)
+            u, v, label = deleted
+            if reverse:
+                u, v = v, u
+            work["updates"] = [before, apx_update("-", u, v, label), recovery]
+            yield kind, work
+
+
+def verify_invalid_delete(folder, kind, work, opt, digests):
+    folder.mkdir(parents=True)
+    save(folder / "workload.json", work)
+    flags = raw_args(folder, work)
+    save(folder / "input_hashes.json", {
+        file.name: sha(file) for file in sorted(folder.iterdir()) if file.is_file()
+    })
+    # M0 executes only the verified legal substream. The rejected step is
+    # checked separately in full, so projection cannot hide a lifecycle error.
+    legal = dict(work, updates=[work["updates"][0], work["updates"][2]])
+    truth = m0_steps(legal)
+    save(folder / "m0_legal_steps.json", [
+        {"entered": sorted(delta.entered), "exited": sorted(delta.exited)}
+        for _, delta, _, _ in truth[2]
+    ])
+    reports = {}
+    for mode, binary in (("v2", opt.baseline), ("legacy", opt.candidate), ("dm-b", opt.candidate)):
+        args = ["--engine", "m2", "--continue-on-error", "--wall-timeout-seconds", "10", *flags]
+        if mode == "dm-b":
+            args += ["--anchor-mode", mode]
+        reports[mode] = execute(folder, binary, mode, args, digests[binary])
+    expected_execution = {
+        "total_steps": 3, "attempted_steps": 3, "completed_steps": 2, "committed_steps": 2,
+        "delivered_steps": 3, "failed_steps": 1, "unattempted_steps": 0,
+    }
+    for mode, (code, report) in reports.items():
+        first, bad, last = report["steps"]
+        message = ("Edge does not exist in graph" if kind == "absent" else "Edge label mismatch")
+        if (code, report["status"], report["error_category"], report["execution"]) != (
+                6, "FAIL", "PREVALIDATION_ERROR", expected_execution):
+            raise ValueError(f"{mode}: invalid DELETE execution")
+        if (bad["status"], bad["error_category"], bad["commit_status"]) != (
+                "PREVALIDATION_FAILED", "PREVALIDATION_ERROR", "NOT_COMMITTED") or message not in bad["error"]:
+            raise ValueError(f"{mode}: wrong DELETE rejection")
+        if any(bad.get(key) != value for key, value in work["updates"][1].items()):
+            raise ValueError(f"{mode}: rejected update identity")
+        if any(bad[field] != first[field] for field in ("graph_state", "codec_state")):
+            raise ValueError(f"{mode}: rejected DELETE changed graph or codec")
+        if bad["entered_tuples"] or bad["exited_tuples"] or any(
+                bad["step_counters"][field] != 0 for field in
+                ("anchors_started", "work_units", "raw_emissions", "unique_emissions",
+                 "committed_emissions", "discarded_emissions")):
+            raise ValueError(f"{mode}: rejected DELETE performed search or emitted")
+        if mode == "dm-b" and (report["dm_b"]["effective_mode"] != "dm-b" or any(bad["dm_b"].values())):
+            raise ValueError("rejected DELETE executed DM-B or fell back")
+        check_raw_uniqueness(report)
+        verify_m0(dict(report, steps=[first, last]), truth, work["case_id"], "m2")
+    frozen, legacy, dm = (reports[mode][1] for mode in ("v2", "legacy", "dm-b"))
+    if normalize_timing(frozen) != normalize_timing(legacy):
+        raise ValueError("invalid DELETE legacy report differs from V2")
+    for expected, actual in zip(frozen["steps"], dm["steps"], strict=True):
+        for key in ("status", "error_category", "commit_status", "graph_state", "codec_state", "op", "u", "v", "label"):
+            if expected[key] != actual[key]:
+                raise ValueError(f"invalid DELETE V2 mismatch: {key}")
+
+
+
 def raw_eligible(workload):
     return all(type(row["label"]) is int
                for graph in ("query", "initial_graph")
@@ -89,13 +207,71 @@ def diamond_distribution(tuples, x, y):
     return counts
 
 
+def independent_directed_orbits(query):
+    vertices = {v["id"]: (type(v["label"]), v["label"]) for v in query["vertices"]}
+    edges = {frozenset((e["u"], e["v"])): (type(e["label"]), e["label"]) for e in query["edges"]}
+    ids = sorted(vertices)
+    automorphisms = []
+    for values in permutations(ids):
+        pi = dict(zip(ids, values, strict=True))
+        if all(vertices[u] == vertices[pi[u]] for u in ids) and all(
+            edges.get(frozenset((u, v))) == edges.get(frozenset((pi[u], pi[v])))
+            for u, v in combinations(ids, 2)
+        ):
+            automorphisms.append(pi)
+    remaining = {(u, v) for u, v in permutations(ids, 2) if frozenset((u, v)) in edges}
+    orbits = []
+    while remaining:
+        u, v = min(remaining)
+        members = {(pi[u], pi[v]) for pi in automorphisms}
+        remaining -= members
+        orbits.append((vertices[u], edges[frozenset((u, v))], vertices[v], members))
+    return ids, orbits
+
+
+def check_dispatch_counts(workload, report, truth):
+    ids, orbits = independent_directed_orbits(workload["query"])
+    data_labels = {v["id"]: (type(v["label"]), v["label"]) for v in workload["initial_graph"]["vertices"]}
+    for step, (update, delta, _, _) in zip(report["steps"], truth[2], strict=True):
+        x, y, label = update["u"], update["v"], update["label"]
+        edge_label = (type(label), label)
+        triple = (data_labels[x], edge_label, data_labels[y])
+        relevant = any(orbit[1] == edge_label for orbit in orbits) and len(data_labels) >= len(ids)
+        compatible = [members for *labels, members in orbits if relevant and tuple(labels) == triple]
+        counts = {anchor: 0 for members in compatible for anchor in members}
+        for mapping in list(delta.entered) + list(delta.exited):
+            anchor = (ids[mapping.index(x)], ids[mapping.index(y)])
+            counts[anchor] += 1
+        leaves = 0
+        for members in compatible:
+            member_counts = {counts[member] for member in members}
+            if len(member_counts) != 1:
+                raise ValueError("independent oracle gives unequal event counts within an orbit")
+            leaves += member_counts.pop()
+        want = (len(counts), len(compatible), leaves, sum(counts.values()), sum(counts.values()))
+        got = tuple(step["dm_b"][key] for key in ("compatible_directed_anchors", "representative_launches",
+                                                  "representative_leaves", "member_visits",
+                                                  "expanded_mappings_staged"))
+        if got != want:
+            raise ValueError(f"independent orbit dispatch counters differ: expected {want}, native {got}")
+        if not compatible and step["step_counters"]["work_units"] != int(relevant):
+            raise ValueError(f"unexpected work on empty dispatch, relevant={relevant}")
+
+
 def check_control_counters(workload, report, truth):
+    check_dispatch_counts(workload, report, truth)
     case = workload["case_id"]
     for step, (update, delta, _, _) in zip(report["steps"], truth[2], strict=True):
         data = step["dm_b"]
         expected = len(delta.entered) + len(delta.exited)
         if data["member_visits"] != expected or data["expanded_mappings_staged"] != expected:
             raise ValueError("visit/staging count disagrees with M0")
+        review_counts = REVIEW_COUNTS.get(case.removesuffix("_rev"))
+        if review_counts is not None:
+            actual = tuple(data[key] for key in ("compatible_directed_anchors", "representative_launches",
+                                                 "representative_leaves", "member_visits", "expanded_mappings_staged"))
+            if actual != review_counts or expected != review_counts[-1]:
+                raise ValueError(f"{case}: expected {review_counts}, native {actual}, M0 events {expected}")
         if case.startswith("K4_k0"):
             got = [data[key] for key in ("compatible_directed_anchors", "representative_launches",
                                          "representative_leaves", "member_visits", "expanded_mappings_staged")]
@@ -193,6 +369,8 @@ def verify_case(folder, workload, opt, digests, control=False):
             if mode == "dm-b":
                 dm = report["dm_b"]
                 mode_ok = dm["effective_mode"] in ("dm-b", "legacy")
+                if workload["case_id"].removesuffix("_rev") in REVIEW_COUNTS:
+                    mode_ok = dm["effective_mode"] == "dm-b" and dm["metadata_status"] == "COMPLETE"
                 if expected_exit and not report["configuration_initialized"]:
                     mode_ok = dm["effective_mode"] is None and dm["metadata_status"] == "NOT_ATTEMPTED"
                 if not mode_ok:
@@ -220,7 +398,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("candidate", "baseline", "evidence"):
         parser.add_argument("--" + name, type=Path, required=True)
-    parser.add_argument("--cohort", action="append", choices=["tiny", "hand", "corpus", "stream"], required=True)
+    parser.add_argument("--cohort", action="append", choices=["tiny", "hand", "corpus", "stream", "review"], required=True)
     parser.add_argument("--managed", action="store_true")
     opt = parser.parse_args()
     opt.candidate, opt.baseline = opt.candidate.resolve(), opt.baseline.resolve()
@@ -232,7 +410,12 @@ def main():
                      for name, (_, _, lam) in TOPOLOGIES.items() for k in range(lam)
                      for rev in (False, True) for diag in ((False, True) if name == "D4" else (False,)))
         cases.extend(("tiny", work) for work in extra_fixtures())
-    if set(opt.cohort) - {"tiny"}:
+    if "review" in opt.cohort:
+        if not opt.managed:
+            parser.error("the review cohort requires --managed to verify typed transport")
+        cases.extend(("review", work) for work in review_fixtures())
+        cases.extend((kind, work) for kind, work in invalid_delete_fixtures())
+    if set(opt.cohort) & {"hand", "corpus", "stream"}:
         cases.extend((cohort, work) for cohort, work, _ in historical_cases() if cohort in opt.cohort)
     failures = 0
     with (opt.evidence / "results.csv").open("w", newline="") as file:
@@ -242,7 +425,11 @@ def main():
             folder = opt.evidence / cohort / workload["case_id"]
             reason = ""
             try:
-                status = verify_case(folder, workload, opt, digests, control=cohort == "tiny")
+                if cohort in ("absent", "wrong_label"):
+                    verify_invalid_delete(folder, cohort, workload, opt, digests)
+                    status = "EXPECTED_REJECTION"
+                else:
+                    status = verify_case(folder, workload, opt, digests, control=cohort in ("tiny", "review"))
             except (KeyError, ValueError, OSError, subprocess.SubprocessError) as error:
                 reason = str(error)
                 failures += 1

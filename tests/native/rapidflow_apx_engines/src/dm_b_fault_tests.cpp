@@ -15,7 +15,18 @@ enum class Fault {
 };
 thread_local Fault fault = Fault::NONE;
 thread_local size_t staged = 0;
-thread_local bool fail_sink_allocation = false;
+thread_local size_t sink_allocation_countdown = 0;
+thread_local size_t sink_allocation_ordinal = 1;
+thread_local size_t sink_member = 0;
+thread_local size_t sink_calls_armed = 0;
+
+struct ScopedSinkAllocationFault {
+    explicit ScopedSinkAllocationFault(size_t ordinal) {
+        ++sink_calls_armed;
+        sink_allocation_countdown = ordinal;
+    }
+    ~ScopedSinkAllocationFault() { sink_allocation_countdown = 0; }
+};
 thread_local size_t sink_allocation_failures = 0;
 thread_local size_t builds = 0;
 thread_local rapidflow_apx::OrbitStage allocation_stage = rapidflow_apx::OrbitStage::ENUMERATION;
@@ -32,8 +43,7 @@ Fault online_fault() {
 } // namespace
 
 void* operator new(std::size_t size) {
-    if (fail_sink_allocation) {
-        fail_sink_allocation = false;
+    if (sink_allocation_countdown && --sink_allocation_countdown == 0) {
         ++sink_allocation_failures;
         throw std::bad_alloc();
     }
@@ -90,7 +100,11 @@ void gather(const uint16_t*& inverse, size_t n) {
 
 void emit(ApxTupleSink& sink, std::vector<uint32_t>& scratch) {
     if (online_fault() == Fault::NONINJECTIVE) scratch[1] = scratch[0];
-    if (online_fault() == Fault::SINK) fail_sink_allocation = true;
+    if (online_fault() == Fault::SINK && staged == sink_member) {
+        const ScopedSinkAllocationFault allocation_fault(sink_allocation_ordinal);
+        sink.emit_mapping(scratch);
+        return;
+    }
     sink.emit_mapping(scratch);
     if (online_fault() == Fault::DUPLICATE) sink.emit_mapping(scratch);
 }
@@ -191,6 +205,13 @@ int run_dm_b_fault_tests(int argc, char** argv) {
             if (name == "meta-alloc-certificate") allocation_stage = OrbitStage::CERTIFICATE;
             select_by_step = true;
             selected_step = std::stoull(argv[2]);
+            require(argc <= 7 || (argc == 9 && fault == Fault::SINK),
+                    "Expected optional MEMBER ALLOCATION only for the sink fault");
+            if (argc == 9) {
+                sink_member = std::stoull(argv[7]);
+                sink_allocation_ordinal = std::stoull(argv[8]);
+                require(sink_allocation_ordinal > 0, "Allocation ordinals start at 1");
+            }
             HarnessOptions opts;
 #if defined(__SANITIZE_ADDRESS__)
             opts.apply_process_limits = false; // External watchdog, ASan needs its shadow address space.
@@ -225,7 +246,18 @@ int run_dm_b_fault_tests(int argc, char** argv) {
             std::cout << "metadata_builds=" << builds
                       << " actual_sink_allocation_failures=" << sink_allocation_failures << '\n';
             if (name == "off") require(builds == 0, "legacy called optional builder");
-            if (name == "sink") require(sink_allocation_failures == 1, "sink allocator fault did not fire");
+            if (fault == Fault::SINK) {
+                const bool reached = sink_allocation_failures == 1;
+                // An earlier recoverable step can take precedence in the native exit code.
+                const bool reached_path = rc == static_cast<int>(ExitCode::RESOURCE_LIMIT_ERROR) ||
+                                          rc == static_cast<int>(ExitCode::STEP_FAILURE);
+                const bool expected = sink_calls_armed == 1 && (reached ? reached_path : rc == 0);
+                std::cout << "sink_probe=" << (!expected ? "UNEXPECTED_FAILURE" :
+                    reached ? "FAULT_REACHED" : "FAULT_NOT_REACHED")
+                    << " target_member=" << sink_member << " allocation_ordinal=" << sink_allocation_ordinal
+                    << " armed_calls=" << sink_calls_armed << '\n';
+                if (!expected) return EXIT_FAILURE;
+            }
             return rc;
         }
         zero_budget(UpdateOp::INSERT);
