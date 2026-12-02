@@ -95,6 +95,7 @@ struct HarnessOptions {
     OrderingPolicy ordering_policy{OrderingPolicy::INPUT};
     bool explicit_ordering_policy{false};
     bool validate_only{false};
+    bool static_frontier = false;
     AnchorMode anchor_mode{AnchorMode::LEGACY};
 
     // Set only by a native test entry point. Managed runs cannot inject faults.

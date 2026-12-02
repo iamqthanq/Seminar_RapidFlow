@@ -144,6 +144,17 @@ ApxStreamingEngine::DmBPreparation ApxStreamingEngine::initialize_dm_b() {
     return prep;
 }
 
+FrontierReport ApxStreamingEngine::initialize_static_frontier() {
+    if (frontier_attempted_ || engine_type_ != EngineType::M2 ||
+        requested_nlf_mode_ != NlfMode::NONE || neighbor_mode_ != NeighborMode::LEGACY) {
+        FrontierReport report;
+        report.status = FrontierStatus::INTEGRITY;
+        return report;
+    }
+    frontier_attempted_ = true;
+    return FrontierOrder::build(query_plan_, dm_b_ ? dm_b_->metadata.usable_plan() : nullptr, frontier_);
+}
+
 StreamStepResult ApxStreamingEngine::execute_step(const UpdateOperation& update, uint32_t step_index) {
     step_counters_.reset_step();
     step_counters_.max_work = max_work_;
@@ -238,9 +249,10 @@ StreamStepResult ApxStreamingEngine::execute_step(const UpdateOperation& update,
             SearchTimingGuard search_timing(step_prof, profiling_enabled_);
             if (engine_type_ == EngineType::M1) {
                 m1_engine_.search_event(query_plan_, snapshot, du, dv, dlbl, sink_, step_counters_, prof_ptr);
-            } else if (dm_b_) {
+            } else if (dm_b_ || frontier_) {
                 m2_engine_.search_event_impl(query_plan_, snapshot, du, dv, dlbl, sink_, step_counters_,
-                    prof_ptr, NlfMode::NONE, nullptr, nullptr, NeighborMode::LEGACY, &*dm_b_);
+                    prof_ptr, NlfMode::NONE, nullptr, nullptr, NeighborMode::LEGACY, dm_b_ ? &*dm_b_ : nullptr,
+                    frontier_.get(), &frontier_diagnostics_);
             } else {
                 m2_engine_.search_event(
                     query_plan_, snapshot, du, dv, dlbl, sink_, step_counters_, prof_ptr,

@@ -30,6 +30,7 @@ set(FOUNDATION_SRCS
     src/transaction_manager.cpp
     src/micro_matcher.cpp
     src/query_plan.cpp
+    src/frontier_order.cpp
     src/nlf_signatures.cpp
     src/nlf_index.cpp
     src/residual_nlf_state.cpp

@@ -246,7 +246,8 @@ uint64_t ApxM2EventEngine::search_event_impl(
     NlfMode nlf_mode,
     const ApxNlfIndex* nlf_index,
     const ApxQuerySignatures* signatures,
-    NeighborMode neighbor_mode, DmBState* dm_b
+    NeighborMode neighbor_mode, DmBState* dm_b,
+    const FrontierOrder* frontier, FrontierDiagnostics* diagnostics
 ) {
     if ((neighbor_mode == NeighborMode::BUFFER || neighbor_mode == NeighborMode::MERGE) && nlf_mode != NlfMode::NONE) {
         throw EngineException("Neighbor BUFFER/MERGE requires NLF NONE");
@@ -299,6 +300,7 @@ uint64_t ApxM2EventEngine::search_event_impl(
 
     const auto launch = [&](uint32_t edge_idx, uint32_t qa, uint32_t qb,
                             uint32_t pa, uint32_t pb, Expansion* expansion) {
+        const auto* rank = frontier ? frontier->row(query_plan, edge_idx) : nullptr;
         // Initialize anchor state
         mapping[qa] = pa;
         mapping[qb] = pb;
@@ -325,7 +327,7 @@ uint64_t ApxM2EventEngine::search_event_impl(
             residual,
             pool,
             0,
-            neighbor_mode, expansion
+            neighbor_mode, expansion, rank, diagnostics
         );
 
         // Undo anchor state
@@ -453,7 +455,8 @@ void ApxM2EventEngine::dfs_m2(
     ApxResidualMissingState* residual,
     ApxNeighborBufferPool* pool,
     size_t depth,
-    NeighborMode neighbor_mode, Expansion* expansion
+    NeighborMode neighbor_mode, Expansion* expansion,
+    const uint32_t* rank, FrontierDiagnostics* diagnostics
 ) {
     auto* slot = pool ? &pool->at(depth) : nullptr;
     APX_TRACE_NEIGHBOR(DFS, depth, assigned_count, missing_count, UNASSIGNED, UNASSIGNED, slot, 0);
@@ -505,7 +508,25 @@ void ApxM2EventEngine::dfs_m2(
     }
 
     // Frontier: query edges with UNKNOWN status across cut
-    int best_frontier_edge = find_frontier_edge(mapping, status, missing_count, assigned_count, query_plan);
+    int best_frontier_edge = -1;
+    if (!rank) {
+        best_frontier_edge = find_frontier_edge(mapping, status, missing_count, assigned_count, query_plan);
+    } else {
+        ++diagnostics->calls;
+        for (uint32_t i = 0; i < num_m; ++i) {
+            ++diagnostics->probes;
+            const auto j = rank[i];
+            if (status[j] != EdgeCommitment::UNKNOWN) continue;
+            const auto& edge = query_plan.get_edge(j);
+            if ((mapping[edge.u] != UNASSIGNED) != (mapping[edge.v] != UNASSIGNED)) {
+                best_frontier_edge = static_cast<int>(j);
+                break;
+            }
+        }
+        if (best_frontier_edge < 0) {
+            throw InvariantViolationException("M2 invariant violation: empty static frontier");
+        }
+    }
     if (best_frontier_edge == -1) {
         return;
     }
@@ -671,7 +692,7 @@ void ApxM2EventEngine::dfs_m2(
                 residual,
                 pool,
                 depth + 1,
-                neighbor_mode, expansion
+                neighbor_mode, expansion, rank, diagnostics
             );
             APX_TRACE_NEIGHBOR(PRESENT_RETURN, depth, assigned_count, missing_count, e, cand, &candidates, 0);
             APX_TRACE_RESIDUAL(CHILD_RETURN, missing_count, e, v_q, cand, true);
@@ -729,7 +750,7 @@ void ApxM2EventEngine::dfs_m2(
             residual,
             pool,
             depth + 1,
-            neighbor_mode, expansion
+            neighbor_mode, expansion, rank, diagnostics
         );
         APX_TRACE_NEIGHBOR(MISSING_RETURN, depth, assigned_count, new_missing_count, e, UNASSIGNED, &candidates, 0);
     }
