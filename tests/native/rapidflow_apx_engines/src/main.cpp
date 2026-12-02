@@ -401,11 +401,12 @@ int main(int argc, char* argv[]) {
             }
             seen_frontier = true;
             const std::string_view mode = argv[++i];
-            if (mode != "legacy" && mode != "static") {
-                std::cerr << "Error: --frontier-order must be legacy or static\n";
+            if (mode != "legacy" && mode != "static" && mode != "order-c") {
+                std::cerr << "Error: --frontier-order must be legacy, static or order-c\n";
                 return 1;
             }
             opts.static_frontier = mode == "static";
+            opts.order_c = mode == "order-c";
         } else if (arg == "--anchor-mode") {
             if (seen_anchor_mode || i + 1 >= argc) {
                 std::cerr << "Error: Duplicate or missing --anchor-mode argument\n";
@@ -510,7 +511,7 @@ int main(int argc, char* argv[]) {
                       << "[--if3-digest | --if4-run-id ID --if4-case-id DATA__Q__kN [--step-limit N]] "
                       << "[--memory-limit-mib <N|unlimited>] [--wall-timeout-seconds <N|none>] "
                       << "[--max-work <N|unlimited>] [--continue-on-error] [--nlf-mode <none|static|residual>] "
-                      << "[--anchor-mode <legacy|dm-b>] [--frontier-order <legacy|static>] [--neighbor-mode <legacy|buffer|merge>] [--max-nlf-memory-mib <MiB>] [--profile] [--profile-output <FILE>] "
+                      << "[--anchor-mode <legacy|dm-b>] [--frontier-order <legacy|static|order-c>] [--neighbor-mode <legacy|buffer|merge>] [--max-nlf-memory-mib <MiB>] [--profile] [--profile-output <FILE>] "
                       << "[--max-input-bytes <N>] [--max-line-bytes <N>] [--max-metadata-bytes <N>] [--max-vertices <N>] [--max-edges <N>] [--max-query-vertices <N>] [--max-updates <N>]\n";
             std::cout << "bounded (default): 512 MiB address space, 30 s timeout (1..60), 500000 work cap.\n"
                       << "full: no added memory, timer or canonical work cap unless requested; inherited OS\n"

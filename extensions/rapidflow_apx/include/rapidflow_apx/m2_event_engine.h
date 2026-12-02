@@ -38,6 +38,45 @@ enum class M2FaultHook : uint8_t {
     AFTER_VERTEX_ASSIGNMENT = 2
 };
 
+// Separate per-update work schedule v1. Historical M2 accounting is unchanged.
+struct OrderCWork {
+    static constexpr uint64_t default_limit = 2'000'000;
+    uint64_t limit = default_limit;
+    uint64_t used = 0;
+    bool exhausted = false;
+    DiagnosticCounter calls, probes, eligible, singletons, reads, reuses;
+    DiagnosticCounter base_entries, overlay_entries, comparisons, cleared, materializations, materialized_items;
+
+    void charge(uint64_t units = 1) {
+        if (used > limit || units > limit - used) {
+            exhausted = true;
+            throw WorkBudgetExceededException("ORDER_C_WORK_BUDGET_EXCEEDED");
+        }
+        used += units;
+    }
+
+    void accumulate(const OrderCWork& step) noexcept;
+    DiagnosticCounter total_units;
+    DiagnosticCounter exhausted_steps;
+};
+
+struct OrderCScratch {
+    enum class Status { DISABLED, COMPLETE, CAP, OPTIONAL_ALLOC, INTEGRITY, BASELINE_FAILURE };
+    static constexpr uint64_t byte_cap = 64 * 1024;
+    static constexpr uint64_t init_cap = 65536;
+
+    explicit OrderCScratch(uint32_t n);
+    static Status prepare(uint32_t n, std::unique_ptr<OrderCScratch>& destination,
+                          uint64_t max_bytes = byte_cap, uint64_t max_touches = init_cap);
+    static uint64_t accounted_bytes(uint32_t n) noexcept;
+    int select(const ApxQueryPlan& query, const ApxAuthoritativeGraph& snapshot,
+               const std::vector<uint32_t>& mapping, const std::vector<EdgeCommitment>& status);
+    const uint32_t size;
+    std::unique_ptr<uint32_t[]> degree;
+    OrderCWork work;
+    OrderCWork totals;
+};
+
 class ApxResidualMissingState;
 
 #ifdef APX_RESIDUAL_TEST_TRACE
@@ -171,7 +210,8 @@ private:
         const ApxNlfIndex* nlf_index,
         const ApxQuerySignatures* signatures,
         NeighborMode neighbor_mode, DmBState* dm_b,
-        const FrontierOrder* frontier = nullptr, FrontierDiagnostics* diagnostics = nullptr
+        const FrontierOrder* frontier = nullptr, FrontierDiagnostics* diagnostics = nullptr,
+        OrderCScratch* order_c = nullptr
     );
     M2FaultHook fault_hook_{M2FaultHook::NONE};
 #ifdef APX_RESIDUAL_TEST_TRACE
@@ -200,7 +240,7 @@ private:
         ApxNeighborBufferPool* pool,
         size_t depth,
         NeighborMode neighbor_mode, Expansion* expansion,
-        const uint32_t* rank, FrontierDiagnostics* diagnostics
+        const uint32_t* rank, FrontierDiagnostics* diagnostics, OrderCScratch* order_c
     );
 };
 

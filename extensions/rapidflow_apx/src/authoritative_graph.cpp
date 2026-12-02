@@ -1,3 +1,4 @@
+#include "rapidflow_apx/m2_event_engine.h"
 #include "rapidflow_apx/authoritative_graph.h"
 #include "rapidflow_apx/engine_counters.h"
 #include "rapidflow_apx/typed_codec.h"
@@ -519,6 +520,40 @@ do_fallback:
 
 uint32_t ApxAuthoritativeGraph::get_degree(uint32_t u) const {
     return static_cast<uint32_t>(get_neighbors(u).size());
+}
+
+uint32_t ApxAuthoritativeGraph::get_effective_degree_count_only(uint32_t u, OrderCWork* work) const {
+    if (!has_vertex(u)) {
+        throw InvariantViolationException("ORDER-C degree vertex is outside the active snapshot");
+    }
+    uint64_t count = 0;
+    if (base_graph_) {
+        ui length = 0;
+        const auto* row = base_graph_->getVertexNeighbors(u, length);
+        for (ui i = 0; i < length; ++i) {
+            if (work) {
+                work->charge();
+                ++work->base_entries;
+            }
+            const auto key = make_edge_key(u, row[i]);
+            if (!tombstones_.count(key) && !overlay_labels_.count(key)) ++count;
+        }
+    }
+    // The pinned upstream row accessor is non-const but performs only a lookup.
+    // A stable row is unique, and every accepted base key is outside the overlay.
+    uint32_t length = 0;
+    const auto* row = const_cast<GlobalEdgeView&>(fwd_overlay_).get_neighbor(u, length);
+    for (uint32_t i = 0; i < length; ++i) {
+        if (work) {
+            work->charge();
+            ++work->overlay_entries;
+        }
+        if (!is_key_tentatively_deleted(make_edge_key(u, row[i]))) ++count;
+    }
+    if (count >= vertices_count_) {
+        throw InvariantViolationException("ORDER-C degree violates the simple graph bound");
+    }
+    return static_cast<uint32_t>(count);
 }
 
 uint32_t ApxAuthoritativeGraph::get_vertices_count() const {

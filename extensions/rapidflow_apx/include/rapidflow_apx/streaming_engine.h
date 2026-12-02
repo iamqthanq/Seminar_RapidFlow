@@ -68,6 +68,7 @@ public:
     ApxStreamingEngine& operator=(ApxStreamingEngine&&) = delete;
 
     const FrontierDiagnostics& frontier_diagnostics() const noexcept { return frontier_diagnostics_; }
+    const OrderCWork* order_c_totals() const noexcept { return order_c_ ? &order_c_->totals : nullptr; }
     bool dm_b_active() const noexcept { return dm_b_.has_value(); }
     const DmBCounters& dm_b_totals() const noexcept { return dm_b_totals_; }
     StreamStepResult execute_step(const UpdateOperation& update, uint32_t step_index);
@@ -111,6 +112,8 @@ public:
 private:
     friend struct NativeDmBAccess;
     FrontierReport initialize_static_frontier();
+    OrderCScratch::Status initialize_order_c(uint64_t bytes, uint64_t touches, uint64_t work_limit);
+    std::unique_ptr<OrderCScratch> order_c_;
     std::unique_ptr<const FrontierOrder> frontier_;
     FrontierDiagnostics frontier_diagnostics_;
     bool frontier_attempted_ = false;

@@ -18,6 +18,7 @@
 namespace rapidflow_apx {
 
 struct EngineCounters;
+struct OrderCWork;
 
 struct EdgeLookupResult {
     bool exists{false};
@@ -95,6 +96,7 @@ public:
     ) const;
 
     uint32_t get_degree(uint32_t u) const;
+    uint32_t get_effective_degree_count_only(uint32_t u, OrderCWork* work = nullptr) const;
     uint32_t get_vertices_count() const;
     uint32_t get_edges_count() const;
 

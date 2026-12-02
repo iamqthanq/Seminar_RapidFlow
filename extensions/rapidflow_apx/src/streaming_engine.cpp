@@ -155,10 +155,26 @@ FrontierReport ApxStreamingEngine::initialize_static_frontier() {
     return FrontierOrder::build(query_plan_, dm_b_ ? dm_b_->metadata.usable_plan() : nullptr, frontier_);
 }
 
+OrderCScratch::Status ApxStreamingEngine::initialize_order_c(uint64_t bytes, uint64_t touches, uint64_t work_limit) {
+    if (frontier_attempted_ || engine_type_ != EngineType::M2 ||
+        requested_nlf_mode_ != NlfMode::NONE || neighbor_mode_ != NeighborMode::LEGACY) {
+        return OrderCScratch::Status::INTEGRITY;
+    }
+    frontier_attempted_ = true;
+    const auto code = OrderCScratch::prepare(query_plan_.get_vertices_count(), order_c_, bytes, touches);
+    if (order_c_) order_c_->work.limit = work_limit;
+    return code;
+}
+
 StreamStepResult ApxStreamingEngine::execute_step(const UpdateOperation& update, uint32_t step_index) {
     step_counters_.reset_step();
     step_counters_.max_work = max_work_;
 
+    if (order_c_) {
+        const auto limit = order_c_->work.limit;
+        order_c_->work = {};
+        order_c_->work.limit = limit;
+    }
     if (dm_b_) dm_b_->step = {};
     StreamStepResult res;
     if (dm_b_) res.dm_b.emplace();
@@ -249,10 +265,10 @@ StreamStepResult ApxStreamingEngine::execute_step(const UpdateOperation& update,
             SearchTimingGuard search_timing(step_prof, profiling_enabled_);
             if (engine_type_ == EngineType::M1) {
                 m1_engine_.search_event(query_plan_, snapshot, du, dv, dlbl, sink_, step_counters_, prof_ptr);
-            } else if (dm_b_ || frontier_) {
+            } else if (dm_b_ || frontier_ || order_c_) {
                 m2_engine_.search_event_impl(query_plan_, snapshot, du, dv, dlbl, sink_, step_counters_,
                     prof_ptr, NlfMode::NONE, nullptr, nullptr, NeighborMode::LEGACY, dm_b_ ? &*dm_b_ : nullptr,
-                    frontier_.get(), &frontier_diagnostics_);
+                    frontier_.get(), &frontier_diagnostics_, order_c_.get());
             } else {
                 m2_engine_.search_event(
                     query_plan_, snapshot, du, dv, dlbl, sink_, step_counters_, prof_ptr,
@@ -273,6 +289,7 @@ StreamStepResult ApxStreamingEngine::execute_step(const UpdateOperation& update,
 
     tx_manager_.set_counters(&step_counters_);
     StepResult step_res = tx_manager_.execute_update(update, callback);
+    if (order_c_) order_c_->totals.accumulate(order_c_->work);
 
     if (profiling_enabled_) {
         auto step_t1 = ProfilingClock::now();
