@@ -67,6 +67,7 @@ public:
     ApxStreamingEngine(ApxStreamingEngine&&) = delete;
     ApxStreamingEngine& operator=(ApxStreamingEngine&&) = delete;
 
+    const FrontierDiagnostics& frontier_diagnostics() const noexcept { return frontier_diagnostics_; }
     bool dm_b_active() const noexcept { return dm_b_.has_value(); }
     const DmBCounters& dm_b_totals() const noexcept { return dm_b_totals_; }
     StreamStepResult execute_step(const UpdateOperation& update, uint32_t step_index);
@@ -109,6 +110,10 @@ public:
 
 private:
     friend struct NativeDmBAccess;
+    FrontierReport initialize_static_frontier();
+    std::unique_ptr<const FrontierOrder> frontier_;
+    FrontierDiagnostics frontier_diagnostics_;
+    bool frontier_attempted_ = false;
     friend struct DmBTestAccess;
     struct DmBPreparation {
         OrbitReport report;

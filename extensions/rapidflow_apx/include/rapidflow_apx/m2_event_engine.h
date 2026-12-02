@@ -1,6 +1,8 @@
 #ifndef RAPIDFLOW_APX_M2_EVENT_ENGINE_H
 #define RAPIDFLOW_APX_M2_EVENT_ENGINE_H
 
+#include "rapidflow_apx/frontier_order.h"
+
 #include <cstdint>
 #include <vector>
 #if defined(APX_RESIDUAL_TEST_TRACE) || defined(APX_NEIGHBOR_TEST_TRACE)
@@ -168,7 +170,8 @@ private:
         NlfMode nlf_mode,
         const ApxNlfIndex* nlf_index,
         const ApxQuerySignatures* signatures,
-        NeighborMode neighbor_mode, DmBState* dm_b
+        NeighborMode neighbor_mode, DmBState* dm_b,
+        const FrontierOrder* frontier = nullptr, FrontierDiagnostics* diagnostics = nullptr
     );
     M2FaultHook fault_hook_{M2FaultHook::NONE};
 #ifdef APX_RESIDUAL_TEST_TRACE
@@ -196,7 +199,8 @@ private:
         ApxResidualMissingState* residual,
         ApxNeighborBufferPool* pool,
         size_t depth,
-        NeighborMode neighbor_mode, Expansion* expansion
+        NeighborMode neighbor_mode, Expansion* expansion,
+        const uint32_t* rank, FrontierDiagnostics* diagnostics
     );
 };
 

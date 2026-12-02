@@ -77,3 +77,10 @@ target_link_libraries(rapidflow_apx_dm_b_fault_tests PRIVATE rapidflow_apx_core_
 foreach(target rapidflow_apx_native rapidflow_apx_dm_b_tests rapidflow_apx_dm_b_fault_tests)
     target_link_options(${target} PRIVATE "LINKER:-Map,${CMAKE_CURRENT_BINARY_DIR}/${target}.map")
 endforeach()
+
+# Only this test binary links the isolated static-frontier fault build.
+add_executable(rapidflow_apx_frontier_tests
+    src/frontier_order_tests.cpp src/harness_runner.cpp src/native_input.cpp src/p4b_tests.cpp
+    "${RAPIDFLOW_APX_DIR}/src/frontier_order.cpp")
+target_compile_definitions(rapidflow_apx_frontier_tests PRIVATE APX_FRONTIER_TEST_ACCESS=1)
+target_link_libraries(rapidflow_apx_frontier_tests PRIVATE rapidflow_apx_foundation OpenSSL::Crypto)
