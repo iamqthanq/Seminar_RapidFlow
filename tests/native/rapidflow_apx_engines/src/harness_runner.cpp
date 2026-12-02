@@ -1,5 +1,6 @@
 #include "harness_runner.h"
 #include "native_input.h"
+#include "if4_case_binding.h"
 
 #include <fcntl.h>
 #include <algorithm>
@@ -840,6 +841,11 @@ int run_workload_with_options(
 ) {
     HarnessOptions opts = requested_opts;
     const bool if4 = !opts.if4_run_id.empty();
+    const bool bound_if4 = !opts.if4_binding_path.empty();
+    if (bound_if4 != !opts.if4_binding_sha256.empty() || (bound_if4 && !if4)) {
+        std::cerr << "IF4_BINDING_REQUIRED_PAIR\n";
+        return static_cast<int>(ExitCode::CLI_ARG_ERROR);
+    }
     if (if4 != !opts.if4_case_id.empty() || (!if4 && opts.if4_step_limit) ||
         (opts.if4_step_limit && *opts.if4_step_limit == 0) ||
         (if4 && (opts.if3_digest || opts.anchor_mode != AnchorMode::DM_B ||
@@ -1186,6 +1192,18 @@ int run_workload_with_options(
 
         }
 
+        std::string graph_identity;
+        if (bound_if4) {
+            std::vector<if4_binding::Vertex> vertices;
+            std::vector<if4_binding::Edge> edges;
+            vertices.reserve(base_vertices.size());
+            edges.reserve(base_edges.size());
+            for (const auto& [u, l] : base_vertices)
+                vertices.emplace_back(codec.decode_data_vertex(u), codec.decode_vertex_label(l));
+            for (const auto& [u, v, l] : base_edges)
+                edges.emplace_back(codec.decode_data_vertex(u), codec.decode_data_vertex(v), codec.decode_edge_label(l));
+            graph_identity = compute_sha256_hex(if4_binding::graph_bytes(std::move(vertices), std::move(edges)));
+        }
         graph.load_baseline(base_vertices, base_edges);
         if (!legacy_json) {
             decltype(input.base_vertices){}.swap(base_vertices);
@@ -1229,6 +1247,14 @@ int run_workload_with_options(
             throw std::invalid_argument("Manifest lambda does not match native query plan");
         }
         const ApxQueryPlan query_plan(std::move(query_builder));
+        if (if4) {
+            const std::string_view id = opts.if4_case_id;
+            const auto begin = id.find("__") + 2;
+            const auto name = id.substr(begin, id.find("__k", begin) - begin);
+            if ((name == "k4" || name == "diamond" || !bound_if4) &&
+                !if4_binding::topology_matches(name, query_plan))
+                throw NativeCliConflictException("IF4_QUERY_TOPOLOGY_MISMATCH");
+        }
         if (!legacy_json) root_out["query_plan_status"] = json::Value("PASS");
         input_phase = "ENGINE_INIT";
         ProfilingTimePoint qp_t1 = ProfilingClock::now();
@@ -1442,6 +1468,74 @@ int run_workload_with_options(
                 opts.if4_step_limit.value_or(std::numeric_limits<uint32_t>::max())));
             std::vector<If4Step> steps;
             const auto prepare_start = ProfilingClock::now();
+            json::Value observed;
+            if (bound_if4) {
+                const auto bytes = if4_binding::read_binding(opts.if4_binding_path);
+                if (compute_sha256_hex(bytes) != opts.if4_binding_sha256)
+                    throw NativeCliConflictException("IF4_BINDING_HASH_MISMATCH");
+                const auto binding = parse_json_strict_unique(bytes, "IF4 case binding");
+                const auto text_is = [&](const char* field, std::string_view value) {
+                    return binding.contains(field) && binding[field].is_string() && binding[field].as_string() == value;
+                };
+                const auto int_is = [&](const char* field, uint64_t value) {
+                    return binding.contains(field) && binding[field].is_int() &&
+                           binding[field].as_int() >= 0 && static_cast<uint64_t>(binding[field].as_int()) == value;
+                };
+                if (!binding.is_object() || binding.obj.size() != 11 || !text_is("schema", "if4-case-binding-v1") ||
+                    !text_is("case_id", opts.if4_case_id) || !int_is("k", k) || !int_is("updates", total_steps))
+                    throw NativeCliConflictException("IF4_CASE_BINDING_MISMATCH");
+                const std::string_view id = opts.if4_case_id;
+                const auto dataset_end = id.find("__");
+                const auto query_begin = dataset_end + 2;
+                if (!text_is("dataset", id.substr(0, dataset_end)) ||
+                    !text_is("query", id.substr(query_begin, id.find("__k", query_begin) - query_begin)) ||
+                    !binding.contains("namespace") || !binding["namespace"].is_string() ||
+                    binding["namespace"].as_string().empty())
+                    throw NativeCliConflictException("IF4_CASE_IDENTITY_MISMATCH");
+
+                std::vector<if4_binding::Vertex> vertices;
+                std::vector<if4_binding::Edge> edges;
+                std::string coordinates = "IF4C1";
+                if4_binding::number(coordinates, canonical_order.size());
+                for (const auto u : canonical_order) {
+                    const auto id = codec.decode_query_vertex(u);
+                    if4_binding::number(coordinates, id);
+                    vertices.emplace_back(id, codec.decode_vertex_label(q_dense_vlabels.at(u)));
+                }
+                for (const auto& edge : q_dense_edges)
+                    edges.emplace_back(codec.decode_query_vertex(edge.u), codec.decode_query_vertex(edge.v),
+                                       codec.decode_edge_label(edge.label));
+                const auto query_sha = compute_sha256_hex(if4_binding::graph_bytes(std::move(vertices), std::move(edges)));
+                if (!text_is("query_sha256", query_sha))
+                    throw NativeCliConflictException("IF4_QUERY_CONTENT_MISMATCH");
+                if (!text_is("coordinates_sha256", compute_sha256_hex(coordinates)))
+                    throw NativeCliConflictException("IF4_COORDINATE_MISMATCH");
+                if (!text_is("graph_sha256", graph_identity))
+                    throw NativeCliConflictException("IF4_GRAPH_CONTENT_MISMATCH");
+
+                std::string stream_bytes = "IF4U1";
+                if4_binding::number(stream_bytes, total_steps);
+                for (size_t index = 0; index < total_steps; ++index) {
+                    const char* op = nullptr;
+                    std::string fault;
+                    bool fault_present = false;
+                    const auto update = read_update(index, op, fault, fault_present);
+                    if (fault_present) throw NativeCliConflictException("IF4_BOUND_FAULT_UNSUPPORTED");
+                    stream_bytes.push_back(*op);
+                    if4_binding::number(stream_bytes, update.ext_u);
+                    if4_binding::number(stream_bytes, update.ext_v);
+                    if4_binding::label(stream_bytes, update.label);
+                }
+                if (!text_is("stream_sha256", compute_sha256_hex(stream_bytes)))
+                    throw NativeCliConflictException("IF4_STREAM_CONTENT_MISMATCH");
+                observed = binding;
+                observed["binding_sha256"] = json::Value(opts.if4_binding_sha256);
+                observed["digest_version"] = json::Value(std::string(if3::digest_version));
+                observed["engine"] = json::Value("E2");
+                observed["effective_mode"] = json::Value("m2/dm-b/none/legacy");
+                observed["resource_policy"] = json::Value("native-full-uncapped");
+                observed["run_id"] = json::Value(opts.if4_run_id);
+            }
             steps.reserve(limit);
             const auto prepare_ns = std::chrono::duration_cast<ProfilingNanoseconds>(
                 ProfilingClock::now() - prepare_start).count();
@@ -1514,6 +1608,11 @@ int run_workload_with_options(
             summary["limits"]["time_limit_s"] = json::Value();
             try {
                 write_if4(opts.output_path, steps, summary);
+                if (bound_if4 && final_exit_code == ExitCode::SUCCESS && steps.size() == total_steps) {
+                    auto receipt = json::serialize(observed, 0);
+                    receipt.erase(std::remove(receipt.begin(), receipt.end(), '\n'), receipt.end());
+                    std::cout << receipt << '\n';
+                }
             } catch (const std::exception& ex) {
                 fatal_delivery(ex.what());
                 return static_cast<int>(ExitCode::RESULT_DELIVERY_ERROR);

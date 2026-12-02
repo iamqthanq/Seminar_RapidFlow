@@ -279,8 +279,11 @@ int main(int argc, char* argv[]) {
         } else if (arg == "--if3-digest") {
             if (opts.if3_digest) return static_cast<int>(ExitCode::CLI_ARG_ERROR);
             opts.if3_digest = true;
-        } else if (arg == "--if4-run-id" || arg == "--if4-case-id") {
-            auto& value = arg == "--if4-run-id" ? opts.if4_run_id : opts.if4_case_id;
+        } else if (arg == "--if4-run-id" || arg == "--if4-case-id" ||
+                   arg == "--if4-binding" || arg == "--if4-binding-sha256") {
+            auto& value = arg == "--if4-run-id" ? opts.if4_run_id :
+                arg == "--if4-case-id" ? opts.if4_case_id :
+                arg == "--if4-binding" ? opts.if4_binding_path : opts.if4_binding_sha256;
             if (!value.empty() || i + 1 >= argc || !argv[i + 1][0] || std::string_view(argv[i + 1]).substr(0, 2) == "--") {
                 std::cerr << "Error: invalid or duplicate " << arg << '\n';
                 return static_cast<int>(ExitCode::CLI_ARG_ERROR);

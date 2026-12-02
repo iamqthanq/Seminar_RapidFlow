@@ -118,6 +118,8 @@ struct HarnessOptions {
     bool if3_digest{false};
     std::string if4_run_id;
     std::string if4_case_id;
+    std::string if4_binding_path;
+    std::string if4_binding_sha256;
     std::optional<uint32_t> if4_step_limit;
     bool cli_max_work_set{false};
     uint64_t cli_max_work{500000};
