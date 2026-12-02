@@ -80,6 +80,102 @@ bool residual_candidate_allows(
 #define APX_TRACE_NEIGHBOR(point, d, a, m, edge, candidate, neighbors, before) ((void)0)
 #endif
 
+void OrderCWork::accumulate(const OrderCWork& step) noexcept {
+    calls += step.calls;
+    probes += step.probes;
+    eligible += step.eligible;
+    singletons += step.singletons;
+    reads += step.reads;
+    reuses += step.reuses;
+    base_entries += step.base_entries;
+    overlay_entries += step.overlay_entries;
+    comparisons += step.comparisons;
+    cleared += step.cleared;
+    materializations += step.materializations;
+    materialized_items += step.materialized_items;
+    total_units += step.used;
+    if (step.exhausted) ++exhausted_steps;
+}
+
+uint64_t OrderCScratch::accounted_bytes(uint32_t n) noexcept {
+    return sizeof(OrderCScratch) + uint64_t{n} * sizeof(uint32_t);
+}
+
+OrderCScratch::OrderCScratch(uint32_t n) : size(n), degree(std::make_unique<uint32_t[]>(n)) {}
+
+OrderCScratch::Status OrderCScratch::prepare(uint32_t n, std::unique_ptr<OrderCScratch>& destination,
+                                             uint64_t max_bytes, uint64_t max_touches) {
+    if (n < 2 || destination) return Status::INTEGRITY;
+    if (accounted_bytes(n) > std::min(max_bytes, byte_cap) ||
+        n > std::min(max_touches, init_cap)) return Status::CAP;
+    try {
+        destination = std::make_unique<OrderCScratch>(n);
+    } catch (const std::bad_alloc&) {
+        return Status::OPTIONAL_ALLOC;
+    }
+    return Status::COMPLETE;
+}
+
+int OrderCScratch::select(const ApxQueryPlan& query, const ApxAuthoritativeGraph& snapshot,
+                          const std::vector<uint32_t>& mapping, const std::vector<EdgeCommitment>& status) {
+    if (mapping.size() != size || query.get_vertices_count() != size ||
+        status.size() != query.get_edges_count()) {
+        throw InvariantViolationException("ORDER-C selector dimensions");
+    }
+    auto& accounting = work;
+    ++accounting.calls;
+    constexpr auto unknown_degree = std::numeric_limits<uint32_t>::max();
+    const auto read = [&](uint32_t q) {
+        auto& value = degree[q];
+        if (value == unknown_degree) {
+            accounting.charge();
+            ++accounting.reads;
+            value = snapshot.get_effective_degree_count_only(mapping[q], &accounting);
+        } else {
+            ++accounting.reuses;
+        }
+        return value;
+    };
+
+    int best = -1;
+    uint32_t first_endpoint = 0;
+    uint32_t best_degree = 0;
+    bool scored = false;
+    for (uint32_t j = 0; j < query.get_edges_count(); ++j) {
+        accounting.charge();
+        ++accounting.probes;
+        if (status[j] != EdgeCommitment::UNKNOWN) continue;
+        const auto& edge = query.get_edge(j);
+        const bool u_mapped = mapping[edge.u] != ApxM2EventEngine::UNASSIGNED;
+        if (u_mapped == (mapping[edge.v] != ApxM2EventEngine::UNASSIGNED)) continue;
+        ++accounting.eligible;
+        const auto endpoint = u_mapped ? edge.u : edge.v;
+        if (best < 0) {
+            best = static_cast<int>(j);
+            first_endpoint = endpoint;
+            continue;
+        }
+        if (!scored) {
+            accounting.charge(size);
+            accounting.cleared += size;
+            std::fill_n(degree.get(), size, unknown_degree);
+            best_degree = read(first_endpoint);
+            scored = true;
+        }
+        const auto candidate = read(endpoint);
+        accounting.charge();
+        ++accounting.comparisons;
+        // Original IDs are visited in ascending order, so equal scores keep the first.
+        if (candidate < best_degree) {
+            best = static_cast<int>(j);
+            best_degree = candidate;
+        }
+    }
+    if (best < 0) throw InvariantViolationException("M2 invariant violation: empty ORDER-C frontier");
+    if (!scored) ++accounting.singletons;
+    return best;
+}
+
 int ApxM2EventEngine::find_frontier_edge(
     const std::vector<uint32_t>& mapping,
     const std::vector<EdgeCommitment>& status,
@@ -247,7 +343,7 @@ uint64_t ApxM2EventEngine::search_event_impl(
     const ApxNlfIndex* nlf_index,
     const ApxQuerySignatures* signatures,
     NeighborMode neighbor_mode, DmBState* dm_b,
-    const FrontierOrder* frontier, FrontierDiagnostics* diagnostics
+    const FrontierOrder* frontier, FrontierDiagnostics* diagnostics, OrderCScratch* order_c
 ) {
     if ((neighbor_mode == NeighborMode::BUFFER || neighbor_mode == NeighborMode::MERGE) && nlf_mode != NlfMode::NONE) {
         throw EngineException("Neighbor BUFFER/MERGE requires NLF NONE");
@@ -327,7 +423,7 @@ uint64_t ApxM2EventEngine::search_event_impl(
             residual,
             pool,
             0,
-            neighbor_mode, expansion, rank, diagnostics
+            neighbor_mode, expansion, rank, diagnostics, order_c
         );
 
         // Undo anchor state
@@ -456,7 +552,7 @@ void ApxM2EventEngine::dfs_m2(
     ApxNeighborBufferPool* pool,
     size_t depth,
     NeighborMode neighbor_mode, Expansion* expansion,
-    const uint32_t* rank, FrontierDiagnostics* diagnostics
+    const uint32_t* rank, FrontierDiagnostics* diagnostics, OrderCScratch* order_c
 ) {
     auto* slot = pool ? &pool->at(depth) : nullptr;
     APX_TRACE_NEIGHBOR(DFS, depth, assigned_count, missing_count, UNASSIGNED, UNASSIGNED, slot, 0);
@@ -509,7 +605,9 @@ void ApxM2EventEngine::dfs_m2(
 
     // Frontier: query edges with UNKNOWN status across cut
     int best_frontier_edge = -1;
-    if (!rank) {
+    if (order_c) {
+        best_frontier_edge = order_c->select(query_plan, snapshot, mapping, status);
+    } else if (!rank) {
         best_frontier_edge = find_frontier_edge(mapping, status, missing_count, assigned_count, query_plan);
     } else {
         ++diagnostics->calls;
@@ -692,7 +790,7 @@ void ApxM2EventEngine::dfs_m2(
                 residual,
                 pool,
                 depth + 1,
-                neighbor_mode, expansion, rank, diagnostics
+                neighbor_mode, expansion, rank, diagnostics, order_c
             );
             APX_TRACE_NEIGHBOR(PRESENT_RETURN, depth, assigned_count, missing_count, e, cand, &candidates, 0);
             APX_TRACE_RESIDUAL(CHILD_RETURN, missing_count, e, v_q, cand, true);
@@ -750,7 +848,7 @@ void ApxM2EventEngine::dfs_m2(
             residual,
             pool,
             depth + 1,
-            neighbor_mode, expansion, rank, diagnostics
+            neighbor_mode, expansion, rank, diagnostics, order_c
         );
         APX_TRACE_NEIGHBOR(MISSING_RETURN, depth, assigned_count, new_missing_count, e, UNASSIGNED, &candidates, 0);
     }

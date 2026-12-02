@@ -36,12 +36,16 @@ namespace rapidflow_apx {
 
 struct NativeDmBAccess {
     static auto initialize_frontier(ApxStreamingEngine& engine) { return engine.initialize_static_frontier(); }
+    static auto initialize_order_c(ApxStreamingEngine& engine, const HarnessOptions& opts) {
+        return engine.initialize_order_c(opts.order_c_bytes, opts.order_c_init_touches, opts.order_c_step_limit);
+    }
     static auto initialize(ApxStreamingEngine& engine) { return engine.initialize_dm_b(); }
 };
 
 namespace {
 struct DmBInitIntegrityFailure {};
 struct FrontierInitIntegrityFailure {};
+struct OrderCInitIntegrityFailure {};
 }
 
 
@@ -849,6 +853,13 @@ int run_workload_with_options(
         std::cerr << "Error: Static frontier requires M2, NLF NONE, neighbor LEGACY and non-IF4 execution\n";
         return static_cast<int>(ExitCode::CLI_ARG_ERROR);
     }
+    if (opts.order_c && (opts.static_frontier || opts.engine_str != "m2" ||
+        opts.nlf_mode != NlfMode::NONE || opts.neighbor_mode != NeighborMode::LEGACY ||
+        opts.validate_only || if4 || !opts.if4_case_id.empty() || opts.if4_step_limit ||
+        !opts.if4_binding_path.empty() || !opts.if4_binding_sha256.empty())) {
+        std::cerr << "Error: ORDER-C requires M2, NLF NONE, neighbor LEGACY and non-IF4 execution\n";
+        return static_cast<int>(ExitCode::CLI_ARG_ERROR);
+    }
     const bool bound_if4 = !opts.if4_binding_path.empty();
     if (bound_if4 != !opts.if4_binding_sha256.empty() || (bound_if4 && !if4)) {
         std::cerr << "IF4_BINDING_REQUIRED_PAIR\n";
@@ -1327,6 +1338,55 @@ int run_workload_with_options(
                 throw FrontierInitIntegrityFailure{};
             }
         }
+        if (opts.order_c) {
+            const auto start = profiling_enabled ? ProfilingClock::now() : ProfilingTimePoint{};
+            using Status = OrderCScratch::Status;
+            const auto status = NativeDmBAccess::initialize_order_c(streaming_engine, opts);
+            const auto ns = profiling_enabled ? std::chrono::duration_cast<ProfilingNanoseconds>(
+                ProfilingClock::now() - start).count() : 0;
+            auto& out = root_out["frontier_order"];
+            const bool active = status == Status::COMPLETE;
+            const bool fallback = status == Status::CAP || status == Status::OPTIONAL_ALLOC;
+            const char* name = active ? "COMPLETE" : status == Status::CAP ? "CAP" :
+                status == Status::OPTIONAL_ALLOC ? "OPTIONAL_ALLOC" : "INTEGRITY";
+            out["requested"] = json::Value("order-c");
+            out["effective"] = active ? json::Value("order-c") : fallback ? json::Value("legacy") : json::Value();
+            out["requested_anchor"] = json::Value(request_dm_b ? "dm-b" : "legacy");
+            out["effective_anchor"] = json::Value(streaming_engine.dm_b_active() ? "dm-b" : "legacy");
+            out["build_status"] = json::Value(name);
+            out["fallback_reason"] = fallback ? json::Value(name) : json::Value();
+            out["degree_strategy"] = active ? json::Value("A1") : json::Value();
+            out["work_schedule"] = json::Value("order-c-v1");
+            out["step_work_limit"] = unsigned_json(opts.order_c_step_limit);
+            out["scratch_bytes"] = unsigned_json(active ? OrderCScratch::accounted_bytes(num_q) : 0);
+            out["initialization_touches"] = unsigned_json(active ? num_q : 0);
+            if (profiling_enabled) out["prepare_ns"] = unsigned_json(ns);
+            if (!active && !fallback) {
+                const auto total = legacy_json ? root_in["updates"].as_array().size() : input.updates.size();
+                root_out["execution"]["total_steps"] = unsigned_json(total);
+                root_out["execution"]["unattempted_steps"] = unsigned_json(total);
+                throw OrderCInitIntegrityFailure{};
+            }
+        }
+        const auto report_order_c = [&] {
+            if (!opts.order_c) return;
+            const OrderCWork empty;
+            const auto* active = streaming_engine.order_c_totals();
+            const auto& totals = active ? *active : empty;
+            auto& out = root_out["frontier_order"];
+            out["selector_calls"] = counter_json(totals.calls);
+            out["selector_probes"] = counter_json(totals.probes);
+            out["eligible_edges"] = counter_json(totals.eligible);
+            out["singleton_skips"] = counter_json(totals.singletons);
+            out["degree_reads"] = counter_json(totals.reads);
+            out["within_selection_reuses"] = counter_json(totals.reuses);
+            out["base_entries_scanned"] = counter_json(totals.base_entries);
+            out["overlay_entries_scanned"] = counter_json(totals.overlay_entries);
+            out["score_comparisons"] = counter_json(totals.comparisons);
+            out["scratch_entries_cleared"] = counter_json(totals.cleared);
+            out["work_units"] = counter_json(totals.total_units);
+            out["work_exhausted_steps"] = counter_json(totals.exhausted_steps);
+        };
         ProfilingTimePoint eng_t1 = ProfilingClock::now();
         run_profiling.engine_and_nlf_init_ns = std::chrono::duration_cast<ProfilingNanoseconds>(eng_t1 - eng_t0).count();
         macro_timing.engine_and_nlf_init_ns = run_profiling.engine_and_nlf_init_ns;
@@ -1816,6 +1876,7 @@ int run_workload_with_options(
             const auto& counters = streaming_engine.get_cumulative_counters();
             json::Value cnt_json = json::Value::make_object();
             populate_counters_json(cnt_json, counters, engine_type);
+            report_order_c();
             if (opts.static_frontier) {
                 const auto& diagnostics = streaming_engine.frontier_diagnostics();
                 root_out["frontier_order"]["selector_calls"] = counter_json(diagnostics.calls);
@@ -2073,6 +2134,7 @@ int run_workload_with_options(
             const auto& counters = streaming_engine.get_cumulative_counters();
             json::Value cnt_json = json::Value::make_object();
             populate_counters_json(cnt_json, counters, engine_type);
+            report_order_c();
             if (opts.static_frontier) {
                 const auto& diagnostics = streaming_engine.frontier_diagnostics();
                 root_out["frontier_order"]["selector_calls"] = counter_json(diagnostics.calls);
@@ -2147,6 +2209,11 @@ int run_workload_with_options(
             macro_timing.reporting_wall_ns = std::chrono::duration_cast<ProfilingNanoseconds>(report_t1 - report_t0).count();
             notify_observer(observer, MeasurementStage::REPORTING_END, 0, observer_ctx);
         }
+    } catch (const OrderCInitIntegrityFailure&) {
+        root_out["failure_phase"] = json::Value("ENGINE_INIT");
+        root_out["error_category"] = json::Value("INVARIANT_VIOLATION");
+        root_out["error_message"] = json::Value("ORDER-C preparation failed integrity validation");
+        final_exit_code = ExitCode::STEP_FAILURE;
     } catch (const FrontierInitIntegrityFailure&) {
         root_out["failure_phase"] = json::Value("ENGINE_INIT");
         root_out["error_category"] = json::Value("INVARIANT_VIOLATION");

@@ -96,6 +96,11 @@ struct HarnessOptions {
     bool explicit_ordering_policy{false};
     bool validate_only{false};
     bool static_frontier = false;
+    bool order_c = false;
+    // Internal test harness overrides. The CLI uses the fixed production limits.
+    uint64_t order_c_bytes = OrderCScratch::byte_cap;
+    uint64_t order_c_init_touches = OrderCScratch::init_cap;
+    uint64_t order_c_step_limit = OrderCWork::default_limit;
     AnchorMode anchor_mode{AnchorMode::LEGACY};
 
     // Set only by a native test entry point. Managed runs cannot inject faults.
