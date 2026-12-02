@@ -214,6 +214,7 @@ int run_dm_b_fault_tests(int argc, char** argv) {
             }
             HarnessOptions opts;
             opts.if3_digest = std::getenv("RF54_TEST_IF3_DIGEST") != nullptr;
+            opts.fused_validation = std::getenv("RF60_TEST_FUSED_VALIDATION") != nullptr;
             opts.static_frontier = std::getenv("RF56_TEST_STATIC_FRONTIER") != nullptr;
             opts.order_c = std::getenv("RF58_TEST_ORDER_C") != nullptr;
 #if defined(__SANITIZE_ADDRESS__)

@@ -150,6 +150,7 @@ int main(int argc, char* argv[]) {
     bool seen_engine = false;
     bool seen_workload = false;
     bool seen_frontier = false;
+    bool seen_candidate_validation = false;
     bool seen_anchor_mode = false;
     bool seen_data_graph = false;
     bool seen_query_graph = false;
@@ -394,6 +395,18 @@ int main(int argc, char* argv[]) {
             // Legacy CLI accepted repeated flags. Validate Graph's CLI after mode resolution.
             repeated_recovery_flag |= opts.continue_on_error;
             opts.continue_on_error = true;
+        } else if (arg == "--candidate-validation") {
+            if (seen_candidate_validation || i + 1 >= argc) {
+                std::cerr << "Error: Duplicate or missing --candidate-validation argument\n";
+                return static_cast<int>(ExitCode::CLI_ARG_ERROR);
+            }
+            seen_candidate_validation = true;
+            const std::string_view mode = argv[++i];
+            if (mode != "legacy" && mode != "fused") {
+                std::cerr << "Error: --candidate-validation must be legacy or fused\n";
+                return static_cast<int>(ExitCode::CLI_ARG_ERROR);
+            }
+            opts.fused_validation = mode == "fused";
         } else if (arg == "--frontier-order") {
             if (seen_frontier || i + 1 >= argc) {
                 std::cerr << "Error: Duplicate or missing --frontier-order argument\n";
@@ -511,7 +524,7 @@ int main(int argc, char* argv[]) {
                       << "[--if3-digest | --if4-run-id ID --if4-case-id DATA__Q__kN [--step-limit N]] "
                       << "[--memory-limit-mib <N|unlimited>] [--wall-timeout-seconds <N|none>] "
                       << "[--max-work <N|unlimited>] [--continue-on-error] [--nlf-mode <none|static|residual>] "
-                      << "[--anchor-mode <legacy|dm-b>] [--frontier-order <legacy|static|order-c>] [--neighbor-mode <legacy|buffer|merge>] [--max-nlf-memory-mib <MiB>] [--profile] [--profile-output <FILE>] "
+                      << "[--anchor-mode <legacy|dm-b>] [--frontier-order <legacy|static|order-c>] [--candidate-validation <legacy|fused>] [--neighbor-mode <legacy|buffer|merge>] [--max-nlf-memory-mib <MiB>] [--profile] [--profile-output <FILE>] "
                       << "[--max-input-bytes <N>] [--max-line-bytes <N>] [--max-metadata-bytes <N>] [--max-vertices <N>] [--max-edges <N>] [--max-query-vertices <N>] [--max-updates <N>]\n";
             std::cout << "bounded (default): 512 MiB address space, 30 s timeout (1..60), 500000 work cap.\n"
                       << "full: no added memory, timer or canonical work cap unless requested; inherited OS\n"

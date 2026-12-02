@@ -166,6 +166,41 @@ OrderCScratch::Status ApxStreamingEngine::initialize_order_c(uint64_t bytes, uin
     return code;
 }
 
+FcmStatus ApxStreamingEngine::initialize_fcm(uint64_t work_limit) {
+    if (fcm_ || engine_type_ != EngineType::M2 || requested_nlf_mode_ != NlfMode::NONE ||
+        neighbor_mode_ != NeighborMode::LEGACY) {
+        return FcmStatus::INTEGRITY;
+    }
+    const auto n = query_plan_.get_vertices_count();
+    if (n > FcmWork::query_cap) return FcmStatus::CAP;
+    const auto& edges = query_plan_.get_edges();
+    if (n < 2 || query_plan_.get_lambda() >= n || query_plan_.get_k() >= query_plan_.get_lambda() ||
+        edges.empty() || edges.size() > n * (n - 1) / 2 || edges.size() > (UINT32_MAX >> 1)) {
+        return FcmStatus::INTEGRITY;
+    }
+    // QueryPlan already certifies simple edges. Verify the sealed incidence
+    // references against the same original edge IDs used by staging.
+    size_t references = 0;
+    for (uint32_t u = 0; u < n; ++u) {
+        uint64_t seen = 0;
+        for (const auto& [v, id] : query_plan_.get_incident_edges(u)) {
+            if (v >= n || v == u || id >= edges.size() || (seen & (uint64_t{1} << v))) {
+                return FcmStatus::INTEGRITY;
+            }
+            const auto& edge = edges[id];
+            if (!((edge.u == u && edge.v == v) || (edge.u == v && edge.v == u))) {
+                return FcmStatus::INTEGRITY;
+            }
+            seen |= uint64_t{1} << v;
+            ++references;
+        }
+    }
+    if (references != 2 * edges.size()) return FcmStatus::INTEGRITY;
+    fcm_.emplace();
+    fcm_->limit = work_limit;
+    return FcmStatus::COMPLETE;
+}
+
 StreamStepResult ApxStreamingEngine::execute_step(const UpdateOperation& update, uint32_t step_index) {
     step_counters_.reset_step();
     step_counters_.max_work = max_work_;
@@ -174,6 +209,11 @@ StreamStepResult ApxStreamingEngine::execute_step(const UpdateOperation& update,
         const auto limit = order_c_->work.limit;
         order_c_->work = {};
         order_c_->work.limit = limit;
+    }
+    if (fcm_) {
+        const auto limit = fcm_->limit;
+        fcm_.emplace();
+        fcm_->limit = limit;
     }
     if (dm_b_) dm_b_->step = {};
     StreamStepResult res;
@@ -265,10 +305,10 @@ StreamStepResult ApxStreamingEngine::execute_step(const UpdateOperation& update,
             SearchTimingGuard search_timing(step_prof, profiling_enabled_);
             if (engine_type_ == EngineType::M1) {
                 m1_engine_.search_event(query_plan_, snapshot, du, dv, dlbl, sink_, step_counters_, prof_ptr);
-            } else if (dm_b_ || frontier_ || order_c_) {
+            } else if (dm_b_ || frontier_ || order_c_ || fcm_) {
                 m2_engine_.search_event_impl(query_plan_, snapshot, du, dv, dlbl, sink_, step_counters_,
                     prof_ptr, NlfMode::NONE, nullptr, nullptr, NeighborMode::LEGACY, dm_b_ ? &*dm_b_ : nullptr,
-                    frontier_.get(), &frontier_diagnostics_, order_c_.get());
+                    frontier_.get(), &frontier_diagnostics_, order_c_.get(), fcm_ ? &*fcm_ : nullptr);
             } else {
                 m2_engine_.search_event(
                     query_plan_, snapshot, du, dv, dlbl, sink_, step_counters_, prof_ptr,
@@ -290,6 +330,7 @@ StreamStepResult ApxStreamingEngine::execute_step(const UpdateOperation& update,
     tx_manager_.set_counters(&step_counters_);
     StepResult step_res = tx_manager_.execute_update(update, callback);
     if (order_c_) order_c_->totals.accumulate(order_c_->work);
+    if (fcm_) fcm_totals_.accumulate(*fcm_);
 
     if (profiling_enabled_) {
         auto step_t1 = ProfilingClock::now();
