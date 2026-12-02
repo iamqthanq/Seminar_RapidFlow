@@ -33,6 +33,35 @@ Every envelope has an exact key set. Duplicate JSON keys, non-standard numeric v
 
 `scope` is `fixture-diagnostic`, namespace begins with `fixture:`, digest version is `if3-siphash24-le-v1` and policy is `native-full-uncapped`. The ten slots cover five repetitions per engine. Qualifier admission checks zero exit, uniqueness of runs and staging directories, complete PASS summaries, exact update order, observed configuration and matching uncapped limits. A changed digest can produce a complete pair with exit 2 and a negative parity verdict.
 
+## Ledger reconciliation (RF54-R1.1)
+
+`provenance_verified` covers the selected complete fixture attempt, including
+ledger fields that can be reconciled with pinned artifacts. The same two
+pins authorize the source records for the checks below.
+
+| Ledger fields | Authority and rule |
+|---|---|
+| `case_id, dataset, query_type, k, data_group` | Compare with the registered binding. As in IF-5, the four derived fields may be omitted. Their canonical values come from the registered case and the original group prefixes `er_` → `ER`, `erp_` → `ER_cay`, `ps_` → `PS`. A supplied value must match exactly and cannot be null. IF-5 run cases use `diamond`, `k4` or `k33`. |
+| `slot_key, engine, repetition, experiment_id, order_position, kaggle_account` | Match the pinned run plan. For odd repetitions E1 precedes E2 within the pair. For even repetitions E2 precedes E1. The ledger position equals the plan's `position_in_case`, validated against repetition and `order_in_pair`. A nonempty planned account binds the ledger account. An unassigned plan account permits any nonempty ledger account. These checks verify declarations. Actual launch order and login identity require other evidence. |
+| `status, steps_total, steps_done, t_load_ns, t_init_ns, t_stream_ns, peak_rss_bytes, n_processes, steps_with_entered, steps_with_exited, limits` | Required on a complete provenance-qualified run. The values match the pinned IF-4 summary after the original checker validates it. Integers reject booleans, floats, nulls and negatives. Limit keys are individually checked against the summary and the uncapped diagnostic policy. |
+| `peak_rss_max_process_bytes, failure_category` | Copy the process peak if the summary supplies it and the failure category if the summary has a nonempty `error`. Without a source value the ledger can omit the field or use null. A supplied process peak is a nonnegative integer. |
+| `run_id, attempt, source_commit, binary_sha256, exit_code, result_file, result_sha256` | Continue to match the execution inventory and its artifacts. |
+| `session_id, timestamp, note, outer_wall_ns, steps_count, workload_sha256` | Apply the relevant IF-5 run-schema rules for selected runs. Session ID must match the receipt-bound run ID prefix. A timestamp is checked for UTC lexical form and a retry requires a note. The values of timestamps, notes, optional legacy counters, workload annotation hashes and other annotations such as `cpu_model` are outside the attested claims. In particular, `outer_wall_ns` has no reconciliation to `t_stream_ns` or to the supervisor's elapsed time. Transport identity still comes from staged artifacts. |
+
+The qualifier uses the relevant rules from the original IF-5
+`RUN_REQUIRED`, `PASS_REQUIRED`, `INT_OPTIONAL`, `SUMMARY_COPY` and
+`append-from-if4`. The companion fixture runs the original IF-5 tool;
+its digest verdict is independent of metadata reconciliation.
+Rows must be JSON objects with a known record tag and no duplicate keys.
+Qualification validates the selected run rows. Verdict rows add no evidence
+to the result.
+
+Given a fresh directory from `verify_if4_provenance.py`, run
+`python3 -B scripts/verify_if4_ledger_reconciliation.py --fixture <fixture-dir>
+--evidence <new-evidence-dir> --mutations <new-mutation-dir>` for field-level
+checks and matched Python mutation controls. The checks edit only ledger
+copies and retain both pins and all pinned results.
+
 ## Semantic bytes
 
 Each numeric count is unsigned little-endian 64-bit. IDs and integer labels are signed 64-bit encoded as their two's-complement little-endian bytes. A typed label is ASCII `i` followed by one integer, or `s` followed by the byte length and exact UTF-8. No Unicode normalization is applied.

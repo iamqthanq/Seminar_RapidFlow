@@ -1,5 +1,6 @@
 """Hash-pinned IF4 diagnostic registration and controlled fixture execution."""
 import csv
+from dataclasses import dataclass
 import hashlib
 import io
 import json
@@ -125,21 +126,39 @@ def binding_for(case, namespace, work):
                 stream_sha256=stream_hash.hexdigest())
 
 
+@dataclass(frozen=True)
+class PlannedSlot:
+    engine: str
+    repetition: int
+    experiment_id: str
+    position: int
+    account: str
+
+
 def plan_slots(raw, case):
     reader = csv.DictReader(io.StringIO(raw.decode("utf-8"), newline=""))
-    fields = ("case_id", "engine", "repetition", "slot_key")
+    fields = ("case_id", "engine", "repetition", "slot_key", "experiment_id",
+              "order_in_pair", "position_in_case", "kaggle_account")
     require(reader.fieldnames and set(fields) <= set(reader.fieldnames) and
             len(reader.fieldnames) == len(set(reader.fieldnames)), "PLAN_SCHEMA")
     slots = {}
     for row in reader:
-        require(None not in row and all(text(row.get(key)) for key in fields), "PLAN_SCHEMA")
+        require(None not in row and all(type(row[key]) is str for key in fields), "PLAN_SCHEMA")
         if row["case_id"] != case:
             continue
         engine, repetition, key = row["engine"], row["repetition"], row["slot_key"]
         require(engine in ("E1", "E2") and repetition in "12345" and len(repetition) == 1 and
                 key == f"{case}_rep{repetition}_{engine}" and key not in slots, "PLAN_SLOT_IDENTITY")
-        slots[key] = engine, int(repetition)
+        rep = int(repetition)
+        first = "E1" if rep % 2 else "E2"
+        order_in_pair = 1 if engine == first else 2
+        position = (rep - 1) * 2 + order_in_pair
+        require(row["order_in_pair"] == str(order_in_pair) and row["position_in_case"] == str(position),
+                "PLAN_ABBA_ORDER")
+        require(text(row["experiment_id"]), "PLAN_EXPERIMENT")
+        slots[key] = PlannedSlot(engine, rep, row["experiment_id"], position, row["kaggle_account"])
     require(len(slots) == 10, "PLAN_SLOT_INVENTORY")
+    require(len({slot.experiment_id for slot in slots.values()}) == 1, "PLAN_EXPERIMENT")
     return slots
 
 
@@ -232,7 +251,7 @@ def slot_command(stage, report, manifest, binding, engine, run_id, transport_nam
 def run_slot(root, dest, manifest, binding, slots, slot, attempt, run_id, transport_name):
     """Run approved, already-validated diagnostic registration; return a supervisor record."""
     require(integer(attempt, 1) and type(run_id) is str and ID.fullmatch(run_id), "INVALID_RUN_ID")
-    engine, repetition = slots[slot]
+    engine, repetition = slots[slot].engine, slots[slot].repetition
     worker = manifest["engines"][engine]
     registered = manifest["transports"][transport_name]
     dest.mkdir(mode=0o700)

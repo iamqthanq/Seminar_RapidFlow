@@ -167,7 +167,7 @@ run_id = sys.argv[4]
 results = {expected!r}
 summary = {dict(schema='if4-v2', type='summary', engine='E1', case_id=CASE, status='PASS',
                  steps_total=len(expected), steps_done=len(expected), t_load_ns=0,
-                 t_prepare_ns=0, t_init_ns=0, t_stream_ns=0, t_end_to_end_ns=0, peak_rss_bytes=0, n_processes=1,
+                 t_prepare_ns=0, t_init_ns=0, t_stream_ns=0, t_end_to_end_ns=0, peak_rss_bytes=0, peak_rss_max_process_bytes=0, n_processes=1,
                  steps_with_entered=sum(r['n_entered'] > 0 for r in expected),
                  steps_with_exited=sum(r['n_exited'] > 0 for r in expected),
                  limits=dict(ram_limit_bytes=None, time_limit_s=None, step_limit=None))!r}
@@ -194,7 +194,8 @@ print(json.dumps(observation))
     manifest, layout, _, slots, _ = registration(root, manifest_path, sha(manifest_path), CASE, plan, checker, ledger_tool)
     journal, inventory = root / "ledger.jsonl", root / "executions.json"
     receipts = {}
-    for i, (slot, (engine, rep)) in enumerate(slots.items(), 1):
+    for i, (slot, planned) in enumerate(slots.items(), 1):
+        engine, rep = planned.engine, planned.repetition
         run_id = f"a1s01-{i:04d}"
         transport = ("json", "raw", "managed")[(rep - 1) % 3] if engine == "E2" else "json"
         attempt = root / run_id
@@ -303,7 +304,7 @@ def qualification_controls(root, command, manifest, journal, inventory):
         ("D01", lambda rs: rs + [rs[0]], "LEDGER_SLOT_INVENTORY"),
         ("D02", lambda rs: [dict(rs[0], slot_key="unexpected"), *rs[1:]], "LEDGER_SLOT_INVENTORY"),
         ("D04", lambda rs: [dict(rs[0], limits=dict(step_limit=1)), *rs[1:]], "LIMITS_MISMATCH"),
-        ("D05", lambda rs: [dict(rs[0], steps_done=2), *rs[1:]], "LEDGER_STEP_COUNT"),
+        ("D05", lambda rs: [dict(rs[0], steps_done=2), *rs[1:]], "LEDGER_SUMMARY_MISMATCH:steps_done"),
         ("D06", lambda rs: rs[:-1], "LEDGER_SLOT_INVENTORY"),
     ):
         reject(name, changed_rows(name, modify(base_rows)), reason)
