@@ -213,6 +213,7 @@ int run_dm_b_fault_tests(int argc, char** argv) {
                 require(sink_allocation_ordinal > 0, "Allocation ordinals start at 1");
             }
             HarnessOptions opts;
+            opts.if3_digest = std::getenv("RF54_TEST_IF3_DIGEST") != nullptr;
 #if defined(__SANITIZE_ADDRESS__)
             opts.apply_process_limits = false; // External watchdog, ASan needs its shadow address space.
 #endif

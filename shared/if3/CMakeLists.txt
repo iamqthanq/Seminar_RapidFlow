@@ -1,0 +1,18 @@
+cmake_minimum_required(VERSION 3.16)
+project(if3 LANGUAGES CXX)
+
+add_library(if3 STATIC src/result_processor.cpp)
+add_library(if3::if3 ALIAS if3)
+target_include_directories(if3 PUBLIC include)
+target_compile_features(if3 PUBLIC cxx_std_17)
+set_target_properties(if3 PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
+if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+    enable_testing()
+    add_executable(if3_tests tests/result_processor_test.cpp)
+    target_link_libraries(if3_tests PRIVATE if3::if3)
+    add_test(NAME if3_core COMMAND if3_tests)
+    add_executable(if3_example examples/e1_result_processor.cpp)
+    target_link_libraries(if3_example PRIVATE if3::if3)
+    add_test(NAME if3_example COMMAND if3_example)
+endif()

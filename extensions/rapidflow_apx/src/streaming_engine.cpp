@@ -288,6 +288,7 @@ StreamStepResult ApxStreamingEngine::execute_step(const UpdateOperation& update,
     }
 
     if (res.status == StepStatus::SUCCESS) {
+        res.digest = sink_.committed_digest();
         if (update.op == UpdateOp::INSERT) {
             res.entered_tuples = std::move(step_res.published_tuples);
         } else {

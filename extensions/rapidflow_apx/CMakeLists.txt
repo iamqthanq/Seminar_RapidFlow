@@ -19,6 +19,10 @@ include_directories(
     "${RAPIDFLOW_SOURCE_DIR}/configuration"
 )
 
+if(NOT TARGET if3)
+    add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../../shared/if3" "${CMAKE_CURRENT_BINARY_DIR}/if3")
+endif()
+
 set(FOUNDATION_SRCS
     src/typed_codec.cpp
     src/authoritative_graph.cpp
@@ -38,7 +42,9 @@ set(FOUNDATION_SRCS
 add_library(rapidflow_apx_core_objects OBJECT ${FOUNDATION_SRCS})
 add_library(rapidflow_apx_engine_objects OBJECT src/m2_event_engine.cpp src/streaming_engine.cpp)
 add_library(rapidflow_apx_foundation STATIC src/query_orbit_plan.cpp)
-target_link_libraries(rapidflow_apx_foundation PRIVATE rapidflow_apx_core_objects rapidflow_apx_engine_objects)
+target_link_libraries(rapidflow_apx_core_objects PUBLIC if3::if3)
+target_link_libraries(rapidflow_apx_engine_objects PUBLIC if3::if3)
+target_link_libraries(rapidflow_apx_foundation PUBLIC if3::if3 PRIVATE rapidflow_apx_core_objects rapidflow_apx_engine_objects)
 
 target_compile_options(rapidflow_apx_core_objects PRIVATE -O3 -Wall -Wextra)
 target_compile_options(rapidflow_apx_engine_objects PRIVATE -O3 -Wall -Wextra)

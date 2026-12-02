@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <vector>
 #include <set>
+#include "if3/result_processor.h"
 #include <stdexcept>
 #include "rapidflow_apx/typed_codec.h"
 #include "rapidflow_apx/engine_counters.h"
@@ -20,9 +21,12 @@ public:
     explicit NonInjectiveMappingException(const std::string& msg) : std::runtime_error(msg) {}
 };
 
+enum class TupleResultMode { explicit_only, explicit_and_digest, digest_only };
+
 class ApxTupleSink {
 public:
-    ApxTupleSink(const ApxTypedCodec& codec, const std::vector<uint32_t>& query_vertex_order);
+    ApxTupleSink(const ApxTypedCodec& codec, const std::vector<uint32_t>& query_vertex_order,
+                 TupleResultMode mode = TupleResultMode::explicit_only);
 
     // Staging Interface
     // Accepts mapping where coords are already ordered by ascending query external ID
@@ -32,9 +36,10 @@ public:
     bool emit_mapping(const std::vector<uint32_t>& f_by_dense_u);
 
     // Transaction Interface
-    void start_step();
+    void start_step(if3::EventKind kind = if3::EventKind::entered);
     std::vector<std::vector<int64_t>> commit_step() noexcept;
-    void abort_step();
+    void abort_step() noexcept;
+    std::optional<if3::StepResult> committed_digest() const noexcept { return committed_digest_; }
 
     // Counters
     DiagnosticCounter raw_emissions() const noexcept { return raw_emissions_; }
@@ -52,6 +57,11 @@ private:
 
     std::set<std::vector<int64_t>> current_batch_seen_;
     std::vector<std::vector<int64_t>> pending_tuples_;
+
+    TupleResultMode mode_;
+    if3::EventKind kind_{if3::EventKind::entered};
+    std::optional<if3::DigestAccumulator> digest_;
+    std::optional<if3::StepResult> committed_digest_;
 
     DiagnosticCounter raw_emissions_{0};
     DiagnosticCounter unique_emissions_{0};
