@@ -104,11 +104,53 @@ ApxStreamingEngine::ApxStreamingEngine(
     }
 }
 
+#ifdef APX_DM_B_TEST_ACCESS
+namespace dm_b_test {
+QueryOrbitResult prepare(const ApxQueryPlan&);
+void before_scratch();
+}
+#endif
+
+ApxStreamingEngine::DmBPreparation ApxStreamingEngine::initialize_dm_b() {
+    if (dm_b_requested_ || engine_type_ != EngineType::M2 || requested_nlf_mode_ != NlfMode::NONE ||
+        neighbor_mode_ != NeighborMode::LEGACY) {
+        throw InvariantViolationException("Invalid or repeated DM-B initialization");
+    }
+    dm_b_requested_ = true;
+#ifdef APX_DM_B_TEST_ACCESS
+    auto result = dm_b_test::prepare(query_plan_);
+#else
+    auto result = build_query_orbit_plan(query_plan_, true);
+#endif
+    DmBPreparation prep{result.report};
+    if (const auto* plan = result.usable_plan()) {
+        try {
+#ifdef APX_DM_B_TEST_ACCESS
+            dm_b_test::before_scratch();
+#endif
+            std::vector<uint32_t> scratch(plan->vertex_count());
+            prep.scratch_bytes = scratch.size() * sizeof(uint32_t);
+            dm_b_.emplace(ApxM2EventEngine::DmBState{std::move(result), std::move(scratch), {}});
+        } catch (const std::bad_alloc&) {
+            prep.fallback = "DM_B_SCRATCH_ALLOCATION_FAILED";
+        }
+    } else if (result.report.status == OrbitStatus::FALLBACK_CAP) {
+        prep.fallback = "ORBIT_METADATA_CAP";
+    } else if (result.report.status == OrbitStatus::FALLBACK_OPTIONAL_ALLOCATION) {
+        prep.fallback = "ORBIT_METADATA_ALLOCATION_FAILED";
+    } else {
+        prep.integrity_failure = true;
+    }
+    return prep;
+}
+
 StreamStepResult ApxStreamingEngine::execute_step(const UpdateOperation& update, uint32_t step_index) {
     step_counters_.reset_step();
     step_counters_.max_work = max_work_;
 
+    if (dm_b_) dm_b_->step = {};
     StreamStepResult res;
+    if (dm_b_) res.dm_b.emplace();
     res.step_index = step_index;
     res.op = update.op;
     res.ext_u = update.ext_u;
@@ -196,6 +238,9 @@ StreamStepResult ApxStreamingEngine::execute_step(const UpdateOperation& update,
             SearchTimingGuard search_timing(step_prof, profiling_enabled_);
             if (engine_type_ == EngineType::M1) {
                 m1_engine_.search_event(query_plan_, snapshot, du, dv, dlbl, sink_, step_counters_, prof_ptr);
+            } else if (dm_b_) {
+                m2_engine_.search_event_impl(query_plan_, snapshot, du, dv, dlbl, sink_, step_counters_,
+                    prof_ptr, NlfMode::NONE, nullptr, nullptr, NeighborMode::LEGACY, &*dm_b_);
             } else {
                 m2_engine_.search_event(
                     query_plan_, snapshot, du, dv, dlbl, sink_, step_counters_, prof_ptr,
@@ -237,6 +282,10 @@ StreamStepResult ApxStreamingEngine::execute_step(const UpdateOperation& update,
     res.error_message = std::move(step_res.error_message);
     res.step_counters = step_counters_;
     cumulative_counters_.accumulate(step_counters_);
+    if (dm_b_) {
+        res.dm_b = dm_b_->step;
+        dm_b_totals_.accumulate(dm_b_->step);
+    }
 
     if (res.status == StepStatus::SUCCESS) {
         if (update.op == UpdateOp::INSERT) {
