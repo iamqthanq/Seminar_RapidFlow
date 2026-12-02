@@ -4,10 +4,16 @@
 
 namespace rapidflow_apx {
 
-ApxTupleSink::ApxTupleSink(const ApxTypedCodec& codec, const std::vector<uint32_t>& query_vertex_order)
-    : codec_(codec), query_vertex_order_(query_vertex_order) {}
+ApxTupleSink::ApxTupleSink(const ApxTypedCodec& codec, const std::vector<uint32_t>& query_vertex_order,
+                           TupleResultMode mode)
+    : codec_(codec), query_vertex_order_(query_vertex_order), mode_(mode) {
+    if (mode_ != TupleResultMode::explicit_only) digest_.emplace(query_vertex_order_.size());
+}
 
-void ApxTupleSink::start_step() {
+void ApxTupleSink::start_step(if3::EventKind kind) {
+    kind_ = kind;
+    committed_digest_.reset();
+    if (digest_) digest_->clear();
     current_batch_seen_.clear();
     pending_tuples_.clear();
 }
@@ -41,7 +47,16 @@ bool ApxTupleSink::emit_tuple(const std::vector<uint32_t>& mapping_by_query_orde
 
     current_batch_seen_.insert(ext_tuple);
     unique_emissions_++;
-    pending_tuples_.push_back(std::move(ext_tuple));
+    // The existing exact guard certifies uniqueness and injectivity. Prepare
+    // digest statistics before commit and count only fully staged events.
+    if (digest_) {
+        auto next = *digest_;
+        next.add_validated(kind_, ext_tuple);
+        if (mode_ != TupleResultMode::digest_only) pending_tuples_.push_back(std::move(ext_tuple));
+        *digest_ = next;
+    } else {
+        pending_tuples_.push_back(std::move(ext_tuple));
+    }
     return true;
 }
 
@@ -58,15 +73,20 @@ bool ApxTupleSink::emit_mapping(const std::vector<uint32_t>& f_by_dense_u) {
 }
 
 std::vector<std::vector<int64_t>> ApxTupleSink::commit_step() noexcept {
-    committed_emissions_ += pending_tuples_.size();
+    if (digest_) committed_digest_ = digest_->snapshot();
+    committed_emissions_ += mode_ == TupleResultMode::digest_only
+        ? digest_->snapshot().count : pending_tuples_.size();
     auto result = std::move(pending_tuples_);
     pending_tuples_.clear();
     current_batch_seen_.clear();
     return result;
 }
 
-void ApxTupleSink::abort_step() {
-    discarded_emissions_ += pending_tuples_.size();
+void ApxTupleSink::abort_step() noexcept {
+    discarded_emissions_ += mode_ == TupleResultMode::digest_only
+        ? digest_->snapshot().count : pending_tuples_.size();
+    if (digest_) digest_->clear();
+    committed_digest_.reset();
     pending_tuples_.clear();
     current_batch_seen_.clear();
 }

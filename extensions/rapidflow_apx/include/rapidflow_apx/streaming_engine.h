@@ -45,6 +45,7 @@ struct StreamStepResult {
     EngineCounters step_counters{};
     StepProfiling step_profiling{};
     std::optional<DmBCounters> dm_b;
+    std::optional<if3::StepResult> digest;
 };
 
 class ApxStreamingEngine {

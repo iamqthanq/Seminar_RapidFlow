@@ -4,6 +4,7 @@
 #include <limits>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "harness_runner.h"
@@ -275,6 +276,25 @@ int main(int argc, char* argv[]) {
             }
             opts.test_fault_step = step;
             opts.test_fault_tag = "AFTER_MUTATION";
+        } else if (arg == "--if3-digest") {
+            if (opts.if3_digest) return static_cast<int>(ExitCode::CLI_ARG_ERROR);
+            opts.if3_digest = true;
+        } else if (arg == "--if4-run-id" || arg == "--if4-case-id") {
+            auto& value = arg == "--if4-run-id" ? opts.if4_run_id : opts.if4_case_id;
+            if (!value.empty() || i + 1 >= argc || !argv[i + 1][0] || std::string_view(argv[i + 1]).substr(0, 2) == "--") {
+                std::cerr << "Error: invalid or duplicate " << arg << '\n';
+                return static_cast<int>(ExitCode::CLI_ARG_ERROR);
+            }
+            value = argv[++i];
+        } else if (arg == "--step-limit") {
+            uint32_t limit = 0;
+            std::string error;
+            if (opts.if4_step_limit || i + 1 >= argc ||
+                !parse_nonneg_uint32_exact(argv[++i], limit, error) || limit == 0) {
+                std::cerr << "Error: --step-limit requires one positive integer\n";
+                return static_cast<int>(ExitCode::CLI_ARG_ERROR);
+            }
+            opts.if4_step_limit = limit;
         } else if (arg == "--output") {
             if (seen_output || i + 1 >= argc) {
                 std::cerr << "Error: Duplicate or missing --output argument\n";
@@ -471,6 +491,7 @@ int main(int argc, char* argv[]) {
                       << "  rapidflow_apx_native --engine <m1|m2> --manifest <manifest.json> [-q <query.graph> -k <INT>] --output <OUTPUT.json> [OPTIONS]\n"
                       << "Options: [--ordering-policy <input|canonical>] [--validate-only] "
                       << "[--execution-purpose <correctness|performance|diagnostic>] [--resource-policy <bounded|full>] "
+                      << "[--if3-digest | --if4-run-id ID --if4-case-id DATA__Q__kN [--step-limit N]] "
                       << "[--memory-limit-mib <N|unlimited>] [--wall-timeout-seconds <N|none>] "
                       << "[--max-work <N|unlimited>] [--continue-on-error] [--nlf-mode <none|static|residual>] "
                       << "[--anchor-mode <legacy|dm-b>] [--neighbor-mode <legacy|buffer|merge>] [--max-nlf-memory-mib <MiB>] [--profile] [--profile-output <FILE>] "

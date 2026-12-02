@@ -13,6 +13,7 @@
 #include <iomanip>
 #include <iostream>
 #include <limits>
+#include <locale>
 #include <memory>
 #include <sstream>
 #include <stdexcept>
@@ -738,6 +739,58 @@ void attach_measurement_metadata(
 
 } // namespace
 
+static json::Value if3_digest_json(const if3::StepResult& stats) {
+    auto out = json::Value::make_object();
+    out["n_entered"] = unsigned_json(stats.n_entered);
+    out["n_exited"] = unsigned_json(stats.n_exited);
+    out["digest"]["count"] = unsigned_json(stats.count);
+    out["digest"]["sum_h1"] = json::Value(if3::hex64(stats.sum_h1));
+    out["digest"]["xor_h2"] = json::Value(if3::hex64(stats.xor_h2));
+    return out;
+}
+
+static bool matches_if4_case(std::string_view id, uint32_t k) noexcept {
+    const auto dataset_end = id.find("__");
+    if (dataset_end == 0 || dataset_end == std::string_view::npos) return false;
+    const auto query_begin = dataset_end + 2;
+    const auto query_end = id.find("__k", query_begin);
+    if (query_end == query_begin || query_end == std::string_view::npos ||
+        id.find("__", query_begin) != query_end) return false;
+    const auto threshold = id.substr(query_end + 3);
+    uint32_t declared = 0;
+    const auto parsed = std::from_chars(threshold.data(), threshold.data() + threshold.size(), declared);
+    return parsed.ec == std::errc{} && parsed.ptr == threshold.data() + threshold.size() && declared == k;
+}
+
+struct If4Step {
+    char op;
+    uint64_t elapsed;
+    if3::StepResult result;
+};
+
+static void write_if4(const std::string& path, const std::vector<If4Step>& steps,
+                      const json::Value& summary) {
+    NativeReportFile target;
+    std::ofstream file(target.create(path));
+    file.imbue(std::locale::classic());
+    file.exceptions(std::ios::badbit | std::ios::failbit);
+    for (size_t i = 0; i < steps.size(); ++i) {
+        const auto& step = steps[i];
+        const auto& r = step.result;
+        // IF-4 expects JSON integers even for uint64 values above INT64_MAX.
+        file << "{\"type\":\"step\",\"step_index\":" << i << ",\"op\":\"" << step.op
+             << "\",\"t_step_ns\":" << step.elapsed << ",\"n_entered\":" << r.n_entered
+             << ",\"n_exited\":" << r.n_exited << ",\"digest\":{\"count\":" << r.count
+             << ",\"sum_h1\":\"" << if3::hex64(r.sum_h1) << "\",\"xor_h2\":\""
+             << if3::hex64(r.xor_h2) << "\"}}\n";
+    }
+    auto summary_line = json::serialize(summary, 0);
+    // json_mini pretty-prints even at indent 0. Newlines in values are already escaped.
+    summary_line.erase(std::remove(summary_line.begin(), summary_line.end(), '\n'), summary_line.end());
+    file << summary_line << '\n';
+    file.close();
+}
+
 static json::Value dm_b_counters(const DmBCounters& counters, DiagnosticCounter launches, bool profile) {
     auto out = json::Value::make_object();
     out["compatible_directed_anchors"] = counter_json(counters.compatible);
@@ -786,6 +839,17 @@ int run_workload_with_options(
     void* observer_ctx
 ) {
     HarnessOptions opts = requested_opts;
+    const bool if4 = !opts.if4_run_id.empty();
+    if (if4 != !opts.if4_case_id.empty() || (!if4 && opts.if4_step_limit) ||
+        (opts.if4_step_limit && *opts.if4_step_limit == 0) ||
+        (if4 && (opts.if3_digest || opts.anchor_mode != AnchorMode::DM_B ||
+                 opts.resource_policy != ResourcePolicy::FULL ||
+                 opts.memory_limit_mib || opts.wall_timeout_seconds || opts.cli_max_work_set ||
+                 opts.continue_on_error || opts.validate_only || opts.profile_flag_seen ||
+                 opts.profiling_enabled || !opts.profile_output_path.empty()))) {
+        std::cerr << "IF4 output requires run/case IDs, active DM-B, FULL and no finite RF44 limits, recovery or profile\n";
+        return static_cast<int>(ExitCode::CLI_ARG_ERROR);
+    }
     const bool request_dm_b = opts.anchor_mode == AnchorMode::DM_B;
     if (opts.anchor_mode != AnchorMode::LEGACY && !request_dm_b) {
         std::cerr << "Invalid anchor mode\n";
@@ -798,6 +862,11 @@ int run_workload_with_options(
     }
     if (opts.output_path.empty()) {
         std::cerr << "Error: --output is required.\n";
+        return static_cast<int>(ExitCode::CLI_ARG_ERROR);
+    }
+    if (if4 && std::string_view(opts.output_path).substr(opts.output_path.find_last_of('/') + 1) !=
+                   opts.if4_run_id + ".run.jsonl") {
+        std::cerr << "IF4 output name must be <run_id>.run.jsonl\n";
         return static_cast<int>(ExitCode::CLI_ARG_ERROR);
     }
     if (!opts.profile_output_path.empty() && opts.profile_output_path == opts.output_path) {
@@ -889,6 +958,7 @@ int run_workload_with_options(
     root_out["schema_version"] = json::Value("1.1.0");
     root_out["semantics_version"] = json::Value("D-R-1.0");
     if (legacy_json) root_out["raw_input_sha256"] = json::Value(input_sha256);
+    if (opts.if3_digest) root_out["if3_digest_version"] = json::Value(std::string(if3::digest_version));
     root_out["engine_name"] = json::Value(opts.engine_str);
     root_out["engine"] = json::Value(opts.engine_str);
     root_out["case_id"] = json::Value("UNKNOWN");
@@ -1004,6 +1074,9 @@ int run_workload_with_options(
             k = static_cast<uint32_t>(raw_k);
         }
 
+        if (if4 && !matches_if4_case(opts.if4_case_id, k)) {
+            throw NativeCliConflictException("IF4 case ID must be <dataset>__<Q>__k<workload threshold>");
+        }
         ResourceLimit workload_work;
         if (input.workload_max_work_set) workload_work = input.workload_max_work;
         if (root_in.contains("max_work")) {
@@ -1166,7 +1239,9 @@ int run_workload_with_options(
         notify_observer(observer, MeasurementStage::ENGINE_INIT_START, 0, observer_ctx);
         ProfilingTimePoint eng_t0 = ProfilingClock::now();
         size_t max_nlf_memory_bytes = static_cast<size_t>(opts.max_nlf_memory_mib) * BYTES_PER_MIB;
-        ApxTupleSink sink(codec, canonical_order);
+        const auto tuple_mode = if4 ? TupleResultMode::digest_only :
+            opts.if3_digest ? TupleResultMode::explicit_and_digest : TupleResultMode::explicit_only;
+        ApxTupleSink sink(codec, canonical_order, tuple_mode);
         ApxStreamingEngine streaming_engine(
             graph, codec, sink, query_plan, engine_type, resources.effective_work,
             opts.nlf_mode, max_nlf_memory_bytes, opts.neighbor_mode
@@ -1258,7 +1333,7 @@ int run_workload_with_options(
         size_t delivered_steps = 0;
         size_t completed_steps = 0;
         size_t failed_steps = 0;
-        serialized_steps.reserve(total_steps);
+        if (!if4) serialized_steps.reserve(total_steps);
 
         std::string first_failing_error;
         const char* first_failing_category = "NONE";
@@ -1357,6 +1432,94 @@ int run_workload_with_options(
             return operation;
         };
 
+        if (if4) {
+            if (!streaming_engine.dm_b_active() || resources.effective_work || continue_on_error ||
+                resources.effective_memory != RLIM_INFINITY) {
+                throw NativeCliConflictException("IF4 requires active DM-B, no recovery and unlimited native work/address space");
+            }
+
+            const size_t limit = std::min(total_steps, static_cast<size_t>(
+                opts.if4_step_limit.value_or(std::numeric_limits<uint32_t>::max())));
+            std::vector<If4Step> steps;
+            const auto prepare_start = ProfilingClock::now();
+            steps.reserve(limit);
+            const auto prepare_ns = std::chrono::duration_cast<ProfilingNanoseconds>(
+                ProfilingClock::now() - prepare_start).count();
+            uint64_t stream_ns = 0;
+            const char* status = limit == total_steps ? "PASS" : "STEP_LIMIT";
+            std::string error;
+            for (size_t index = 0; index < limit; ++index) {
+                const char* op = nullptr;
+                std::string fault;
+                bool fault_present = false;
+                ++attempted_steps;
+                try {
+                    const auto begin = ProfilingClock::now();
+                    const auto update = read_update(index, op, fault, fault_present);
+                    if (fault_present) apply_fault_hooks(fault);
+                    const auto step = execute_update(update, index);
+                    if (step.committed) ++committed_steps;
+                    const auto elapsed = static_cast<uint64_t>(std::chrono::duration_cast<ProfilingNanoseconds>(
+                        ProfilingClock::now() - begin).count());
+                    if (step.status != StepStatus::SUCCESS) {
+                        const auto failure = step_failure(step.status, step.error_message);
+                        final_exit_code = failure.exit_code;
+                        status = step.status == StepStatus::RESOURCE_EXHAUSTED ? "OOM" : "CRASH";
+                        error = step.error_message;
+                        break;
+                    }
+                    if (!step.committed || !step.digest || elapsed > INT64_MAX - stream_ns ||
+                        fault == "REPORT_AFTER_COMMIT" || fault == "REPORT_RESULT_JSON" || fault == "REPORT_APPEND_STEP") {
+                        fatal_delivery("IF4 cannot publish committed step");
+                        return static_cast<int>(ExitCode::RESULT_DELIVERY_ERROR);
+                    }
+                    stream_ns += elapsed;
+                    steps.push_back({*op, elapsed, *step.digest}); // Reserved; trivial record.
+                } catch (const std::bad_alloc&) {
+                    status = "OOM";
+                    error = "std::bad_alloc";
+                    final_exit_code = ExitCode::RESOURCE_LIMIT_ERROR;
+                    break;
+                } catch (const std::exception& ex) {
+                    status = "CRASH";
+                    error = ex.what();
+                    final_exit_code = pre_execution_failure(ex).exit_code;
+                    break;
+                }
+            }
+            uint64_t with_entered = 0, with_exited = 0;
+            for (const auto& step : steps) {
+                with_entered += step.result.n_entered != 0;
+                with_exited += step.result.n_exited != 0;
+            }
+            auto summary = json::Value::make_object();
+            summary["type"] = json::Value("summary");
+            summary["schema"] = json::Value("if4-v2");
+            summary["run_id"] = json::Value(opts.if4_run_id);
+            summary["case_id"] = json::Value(opts.if4_case_id);
+            summary["engine"] = json::Value("E2");
+            summary["status"] = json::Value(status);
+            summary["error"] = json::Value(error);
+            summary["steps_total"] = unsigned_json(total_steps);
+            summary["steps_done"] = unsigned_json(steps.size());
+            summary["t_load_ns"] = unsigned_json(macro_timing.input_parsing_ns);
+            summary["t_init_ns"] = unsigned_json(macro_timing.initialization_wall_ns + prepare_ns);
+            summary["t_stream_ns"] = unsigned_json(stream_ns);
+            summary["peak_rss_bytes"] = json::Value(std::max<int64_t>(0, read_self_vmhwm_kib()) * 1024LL);
+            summary["n_processes"] = json::Value(1);
+            summary["steps_with_entered"] = unsigned_json(with_entered);
+            summary["steps_with_exited"] = unsigned_json(with_exited);
+            summary["limits"]["step_limit"] = opts.if4_step_limit ? unsigned_json(*opts.if4_step_limit) : json::Value();
+            summary["limits"]["ram_limit_bytes"] = json::Value();
+            summary["limits"]["time_limit_s"] = json::Value();
+            try {
+                write_if4(opts.output_path, steps, summary);
+            } catch (const std::exception& ex) {
+                fatal_delivery(ex.what());
+                return static_cast<int>(ExitCode::RESULT_DELIVERY_ERROR);
+            }
+            return static_cast<int>(final_exit_code);
+        }
         if (deep_diagnostics_enabled) {
             // Correctness mode: exact legacy per-step behavior with full graph_state and codec_state reconstruction
             notify_observer(observer, MeasurementStage::PRIMARY_TIMER_START, 0, observer_ctx);
@@ -1411,6 +1574,7 @@ int run_workload_with_options(
 
                     json::Value step_cnt = json::Value::make_object();
                     populate_counters_json(step_cnt, step_res.step_counters, engine_type);
+                    if (step_res.digest) step_json["if3"] = if3_digest_json(*step_res.digest);
                     if (step_res.dm_b) step_json["dm_b"] = dm_b_counters(
                         *step_res.dm_b, step_res.step_counters.anchors_started, profiling_enabled);
                     step_json["step_counters"] = step_cnt;
@@ -1714,6 +1878,7 @@ int run_workload_with_options(
 
                     json::Value step_cnt = json::Value::make_object();
                     populate_counters_json(step_cnt, rstep.step_res.step_counters, engine_type);
+                    if (rstep.step_res.digest) step_json["if3"] = if3_digest_json(*rstep.step_res.digest);
                     if (rstep.step_res.dm_b) step_json["dm_b"] = dm_b_counters(
                         *rstep.step_res.dm_b, rstep.step_res.step_counters.anchors_started, profiling_enabled);
                     step_json["step_counters"] = std::move(step_cnt);
@@ -1902,6 +2067,10 @@ int run_workload_with_options(
         std::cerr << root_out["error_category"].as_string() << ": " << root_out["error_message"].as_string() << "\n";
     }
 
+    if (if4) {
+        std::cerr << "IF4 preparation failed: " << root_out["error_message"].as_string() << '\n';
+        return static_cast<int>(final_exit_code);
+    }
     if (opts.explicit_execution_purpose) {
         attach_measurement_metadata(
             root_out, opts.execution_purpose, profiling_enabled, deep_diagnostics_enabled, macro_timing

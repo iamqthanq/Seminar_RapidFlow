@@ -22,6 +22,7 @@ public:
         ApxAuthoritativeGraph& graph,
         ApxTypedCodec& codec,
         ApxTupleSink& sink,
+        if3::EventKind kind,
         ApxNlfIndex* nlf = nullptr,
         EngineCounters* counters = nullptr
     ) : graph_(graph),
@@ -32,7 +33,7 @@ public:
         counters_(counters),
         committed_(false) {
         graph_.begin_transaction();
-        sink_.start_step();
+        sink_.start_step(kind);
     }
 
     ~TransactionScope() noexcept {
@@ -93,7 +94,9 @@ StepResult ApxTransactionManager::execute_update(
     ReentrancyGuard guard(is_in_transaction_);
 
     // 1. Transaction Scope provides RAII containment and zero-allocation rollback
-    TransactionScope tx_scope(graph_, codec_, sink_, nlf_index_, counters_);
+    TransactionScope tx_scope(graph_, codec_, sink_,
+        update.op == UpdateOp::INSERT ? if3::EventKind::entered : if3::EventKind::exited,
+        nlf_index_, counters_);
 
     auto abort_and_rollback = [&](StepStatus status, const std::string& err) -> StepResult {
         // Run rollback BEFORE creating/returning error payload
