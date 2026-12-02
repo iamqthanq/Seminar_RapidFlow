@@ -1,5 +1,6 @@
 #include "rapidflow_apx/m2_event_engine.h"
 #include "rapidflow_apx/residual_nlf_state.h"
+#include <array>
 #include <optional>
 
 namespace rapidflow_apx {
@@ -79,6 +80,29 @@ bool residual_candidate_allows(
 #else
 #define APX_TRACE_NEIGHBOR(point, d, a, m, edge, candidate, neighbors, before) ((void)0)
 #endif
+
+void FcmWork::charge(uint64_t units) {
+    if (charged > limit || units > limit - charged) {
+        exhausted = true;
+        throw WorkBudgetExceededException("FCM_WORK_BUDGET_EXCEEDED");
+    }
+    charged += units;
+}
+
+void FcmTotals::accumulate(const FcmWork& step) noexcept {
+    charged += step.charged;
+    reserved += step.reserved;
+    applied += step.applied;
+    undone += step.undone;
+    unused += step.reserved - step.applied - step.undone;
+    incident_records += step.incident_records;
+    incident_lookups += step.incident_lookups;
+    staged += step.staged;
+    rejected_staged += step.rejected_staged;
+    rejected += step.rejected;
+    descents += step.descents;
+    exhausted_steps += step.exhausted;
+}
 
 void OrderCWork::accumulate(const OrderCWork& step) noexcept {
     calls += step.calls;
@@ -343,7 +367,7 @@ uint64_t ApxM2EventEngine::search_event_impl(
     const ApxNlfIndex* nlf_index,
     const ApxQuerySignatures* signatures,
     NeighborMode neighbor_mode, DmBState* dm_b,
-    const FrontierOrder* frontier, FrontierDiagnostics* diagnostics, OrderCScratch* order_c
+    const FrontierOrder* frontier, FrontierDiagnostics* diagnostics, OrderCScratch* order_c, FcmWork* fcm
 ) {
     if ((neighbor_mode == NeighborMode::BUFFER || neighbor_mode == NeighborMode::MERGE) && nlf_mode != NlfMode::NONE) {
         throw EngineException("Neighbor BUFFER/MERGE requires NLF NONE");
@@ -423,7 +447,7 @@ uint64_t ApxM2EventEngine::search_event_impl(
             residual,
             pool,
             0,
-            neighbor_mode, expansion, rank, diagnostics, order_c
+            neighbor_mode, expansion, rank, diagnostics, order_c, fcm
         );
 
         // Undo anchor state
@@ -534,6 +558,99 @@ uint64_t ApxM2EventEngine::search_event_impl(
     return sink.raw_emissions() - initial_emissions;
 }
 
+// Keep the candidate-local records out of the legacy recursive frame.
+[[gnu::noinline]] void ApxM2EventEngine::descend_fused(
+    std::vector<uint32_t>& mapping, std::vector<bool>& used_data,
+    std::vector<EdgeCommitment>& status, uint32_t missing_count,
+    uint32_t assigned_count, uint32_t e, uint32_t v_q, uint32_t cand,
+    const ApxQueryPlan& query_plan, const ApxAuthoritativeGraph& snapshot,
+    ApxTupleSink& sink, EngineCounters& counters, StepProfiling* profiler,
+    size_t depth, Expansion* expansion, const uint32_t* rank,
+    FrontierDiagnostics* diagnostics, OrderCScratch* order_c, FcmWork& fcm
+) {
+    fcm.charge(); // Initialize the used prefix and remaining deficit.
+    std::array<uint32_t, FcmWork::stage_capacity> records;
+    uint32_t count = 0;
+    const uint32_t k = query_plan.get_k();
+    if (missing_count > k || status[e] != EdgeCommitment::UNKNOWN) {
+        throw InvariantViolationException("FCM invalid parent deficit or frontier");
+    }
+    uint32_t remaining = k - missing_count;
+    const auto reject = [&] {
+        ++fcm.rejected;
+        fcm.rejected_staged += count;
+    };
+
+    for (const auto& incident : query_plan.get_incident_edges(v_q)) {
+        fcm.charge(); // One record inspection, including validation and relation lookup if mapped.
+        ++fcm.incident_records;
+        const auto [other, id] = incident;
+        if (id == e || mapping[other] == UNASSIGNED) continue;
+        ++counters.edge_lookups;
+        ++fcm.incident_lookups;
+        const auto actual = snapshot.get_edge_label(cand, mapping[other]);
+        const bool present = actual.exists && actual.label == query_plan.get_edge(id).label;
+        switch (status[id]) {
+        case EdgeCommitment::MISSING:
+            ++counters.commitment_checks;
+            if (!present) continue;
+            reject();
+            return;
+        case EdgeCommitment::PRESENT:
+            if (present) continue;
+            reject();
+            return;
+        case EdgeCommitment::UNKNOWN:
+            break;
+        default:
+            throw InvariantViolationException("FCM invalid commitment");
+        }
+        if (!present && remaining == 0) {
+            reject();
+            return;
+        }
+        if (count >= records.size()) {
+            throw InvariantViolationException("FCM staging capacity exceeded");
+        }
+        fcm.charge(); // One append including packing and deficit arithmetic.
+        remaining -= !present;
+        // Admission checks every original ID before enabling FCM. Bit 1 means PRESENT.
+        records[count++] = (id << 1) | static_cast<uint32_t>(present);
+        ++fcm.staged;
+    }
+
+    // The child's deficit is passed by value; the parent's deficit needs no restore.
+    // Reserve both directions before changing any part of the parent state.
+    const uint64_t apply_units = 4 + count;
+    const uint64_t undo_units = 3 + count;
+    fcm.charge(apply_units + undo_units);
+    fcm.reserved += apply_units + undo_units;
+    mapping[v_q] = cand;
+    used_data[cand] = true;
+    status[e] = EdgeCommitment::PRESENT;
+    for (uint32_t i = 0; i < count; ++i) {
+        const uint32_t record = records[i];
+        status[record >> 1] = (record & 1u) ? EdgeCommitment::PRESENT : EdgeCommitment::MISSING;
+    }
+    const uint32_t child_missing = k - remaining;
+    fcm.applied += apply_units;
+    if (fault_hook_ == M2FaultHook::AFTER_VERTEX_ASSIGNMENT) {
+        throw FaultInjectedException("Simulated fault injected AFTER_VERTEX_ASSIGNMENT in M2 DFS");
+    }
+    ++fcm.descents;
+    dfs_m2(mapping, used_data, status, child_missing, assigned_count + 1, query_plan,
+           snapshot, sink, counters, profiler, NlfMode::NONE, nullptr, nullptr, nullptr,
+           nullptr, depth + 1, NeighborMode::LEGACY, expansion, rank, diagnostics, order_c, &fcm);
+
+    for (uint32_t i = count; i > 0; --i) {
+        status[records[i - 1] >> 1] = EdgeCommitment::UNKNOWN;
+    }
+    status[e] = EdgeCommitment::UNKNOWN;
+    used_data[cand] = false;
+    mapping[v_q] = UNASSIGNED;
+    fcm.undone += undo_units;
+}
+
 void ApxM2EventEngine::dfs_m2(
     std::vector<uint32_t>& mapping,
     std::vector<bool>& used_data,
@@ -552,7 +669,7 @@ void ApxM2EventEngine::dfs_m2(
     ApxNeighborBufferPool* pool,
     size_t depth,
     NeighborMode neighbor_mode, Expansion* expansion,
-    const uint32_t* rank, FrontierDiagnostics* diagnostics, OrderCScratch* order_c
+    const uint32_t* rank, FrontierDiagnostics* diagnostics, OrderCScratch* order_c, FcmWork* fcm
 ) {
     auto* slot = pool ? &pool->at(depth) : nullptr;
     APX_TRACE_NEIGHBOR(DFS, depth, assigned_count, missing_count, UNASSIGNED, UNASSIGNED, slot, 0);
@@ -710,6 +827,13 @@ void ApxM2EventEngine::dfs_m2(
         counters.candidate_extensions++;
         APX_TRACE_NEIGHBOR(EXTEND, depth, assigned_count, missing_count, e, cand, nullptr, 0);
 
+        if (fcm) {
+            descend_fused(mapping, used_data, status, missing_count, assigned_count, e, v_q, cand,
+                          query_plan, snapshot, sink, counters, profiler, depth, expansion,
+                          rank, diagnostics, order_c, *fcm);
+            continue;
+        }
+
         // Tentatively assign v_q -> cand
         mapping[v_q] = cand;
         used_data[cand] = true;
@@ -790,7 +914,7 @@ void ApxM2EventEngine::dfs_m2(
                 residual,
                 pool,
                 depth + 1,
-                neighbor_mode, expansion, rank, diagnostics, order_c
+                neighbor_mode, expansion, rank, diagnostics, order_c, fcm
             );
             APX_TRACE_NEIGHBOR(PRESENT_RETURN, depth, assigned_count, missing_count, e, cand, &candidates, 0);
             APX_TRACE_RESIDUAL(CHILD_RETURN, missing_count, e, v_q, cand, true);
@@ -848,7 +972,7 @@ void ApxM2EventEngine::dfs_m2(
             residual,
             pool,
             depth + 1,
-            neighbor_mode, expansion, rank, diagnostics, order_c
+            neighbor_mode, expansion, rank, diagnostics, order_c, fcm
         );
         APX_TRACE_NEIGHBOR(MISSING_RETURN, depth, assigned_count, new_missing_count, e, UNASSIGNED, &candidates, 0);
     }

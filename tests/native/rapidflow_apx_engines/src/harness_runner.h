@@ -97,6 +97,8 @@ struct HarnessOptions {
     bool validate_only{false};
     bool static_frontier = false;
     bool order_c = false;
+    bool fused_validation = false;
+    uint64_t fcm_step_limit = FcmWork::default_limit;
     // Internal test harness overrides. The CLI uses the fixed production limits.
     uint64_t order_c_bytes = OrderCScratch::byte_cap;
     uint64_t order_c_init_touches = OrderCScratch::init_cap;

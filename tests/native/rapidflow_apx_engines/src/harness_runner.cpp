@@ -35,6 +35,9 @@
 namespace rapidflow_apx {
 
 struct NativeDmBAccess {
+    static auto initialize_fcm(ApxStreamingEngine& engine, uint64_t work_limit) {
+        return engine.initialize_fcm(work_limit);
+    }
     static auto initialize_frontier(ApxStreamingEngine& engine) { return engine.initialize_static_frontier(); }
     static auto initialize_order_c(ApxStreamingEngine& engine, const HarnessOptions& opts) {
         return engine.initialize_order_c(opts.order_c_bytes, opts.order_c_init_touches, opts.order_c_step_limit);
@@ -46,6 +49,7 @@ namespace {
 struct DmBInitIntegrityFailure {};
 struct FrontierInitIntegrityFailure {};
 struct OrderCInitIntegrityFailure {};
+struct FcmInitIntegrityFailure {};
 }
 
 
@@ -847,6 +851,13 @@ int run_workload_with_options(
 ) {
     HarnessOptions opts = requested_opts;
     const bool if4 = !opts.if4_run_id.empty();
+    if (opts.fused_validation && (opts.engine_str != "m2" || opts.nlf_mode != NlfMode::NONE ||
+        opts.neighbor_mode != NeighborMode::LEGACY || opts.validate_only || if4 ||
+        !opts.if4_case_id.empty() || opts.if4_step_limit ||
+        !opts.if4_binding_path.empty() || !opts.if4_binding_sha256.empty())) {
+        std::cerr << "Error: Fused validation requires M2, NLF NONE, neighbor LEGACY and non-IF4 execution\n";
+        return static_cast<int>(ExitCode::CLI_ARG_ERROR);
+    }
     if (opts.static_frontier && (opts.engine_str != "m2" || opts.nlf_mode != NlfMode::NONE ||
         opts.neighbor_mode != NeighborMode::LEGACY || opts.validate_only || if4 ||
         !opts.if4_binding_path.empty() || !opts.if4_binding_sha256.empty())) {
@@ -1368,6 +1379,48 @@ int run_workload_with_options(
                 throw OrderCInitIntegrityFailure{};
             }
         }
+        if (opts.fused_validation) {
+            const auto status = NativeDmBAccess::initialize_fcm(streaming_engine, opts.fcm_step_limit);
+            const bool active = status == FcmStatus::COMPLETE;
+            const bool capped = status == FcmStatus::CAP;
+            auto& out = root_out["candidate_validation"];
+            out["requested"] = json::Value("fused");
+            out["effective"] = active ? json::Value("fused") : capped ? json::Value("legacy") : json::Value();
+            out["build_status"] = json::Value(active ? "COMPLETE" : capped ? "CAP" : "INTEGRITY");
+            out["fallback_reason"] = capped ? json::Value("QUERY_VERTEX_CAP") : json::Value();
+            out["requested_anchor"] = json::Value(request_dm_b ? "dm-b" : "legacy");
+            out["effective_anchor"] = json::Value(streaming_engine.dm_b_active() ? "dm-b" : "legacy");
+            out["requested_frontier"] = json::Value(opts.order_c ? "order-c" : opts.static_frontier ? "static" : "legacy");
+            out["effective_frontier"] = opts.order_c || opts.static_frontier ?
+                root_out["frontier_order"]["effective"] : json::Value("legacy");
+            out["query_cap"] = unsigned_json(FcmWork::query_cap);
+            out["stage_capacity"] = unsigned_json(FcmWork::stage_capacity);
+            out["frame_record_bytes"] = unsigned_json(active ? FcmWork::stage_capacity * sizeof(uint32_t) : 0);
+            out["work_schedule"] = json::Value("fcm-v1");
+            out["requested_step_work_limit"] = unsigned_json(opts.fcm_step_limit);
+            out["effective_step_work_limit"] = active ? unsigned_json(opts.fcm_step_limit) : json::Value();
+            if (!active && !capped) throw FcmInitIntegrityFailure{};
+        }
+        const auto report_fcm = [&] {
+            if (!opts.fused_validation) return;
+            const auto& totals = streaming_engine.fcm_totals();
+            auto& out = root_out["candidate_validation"];
+            out["work_units"] = counter_json(totals.charged);
+            out["reserved_units"] = counter_json(totals.reserved);
+            out["applied_units"] = counter_json(totals.applied);
+            out["undone_units"] = counter_json(totals.undone);
+            out["unused_reservation"] = counter_json(totals.unused);
+            auto consumed = totals.applied;
+            consumed += totals.undone;
+            out["consumed_reservation"] = counter_json(consumed);
+            out["incident_records"] = counter_json(totals.incident_records);
+            out["incident_lookups"] = counter_json(totals.incident_lookups);
+            out["staged_records"] = counter_json(totals.staged);
+            out["rejected_staged_records"] = counter_json(totals.rejected_staged);
+            out["incident_rejections"] = counter_json(totals.rejected);
+            out["present_descents"] = counter_json(totals.descents);
+            out["work_exhausted_steps"] = counter_json(totals.exhausted_steps);
+        };
         const auto report_order_c = [&] {
             if (!opts.order_c) return;
             const OrderCWork empty;
@@ -1877,6 +1930,7 @@ int run_workload_with_options(
             json::Value cnt_json = json::Value::make_object();
             populate_counters_json(cnt_json, counters, engine_type);
             report_order_c();
+            report_fcm();
             if (opts.static_frontier) {
                 const auto& diagnostics = streaming_engine.frontier_diagnostics();
                 root_out["frontier_order"]["selector_calls"] = counter_json(diagnostics.calls);
@@ -2135,6 +2189,7 @@ int run_workload_with_options(
             json::Value cnt_json = json::Value::make_object();
             populate_counters_json(cnt_json, counters, engine_type);
             report_order_c();
+            report_fcm();
             if (opts.static_frontier) {
                 const auto& diagnostics = streaming_engine.frontier_diagnostics();
                 root_out["frontier_order"]["selector_calls"] = counter_json(diagnostics.calls);
@@ -2209,6 +2264,11 @@ int run_workload_with_options(
             macro_timing.reporting_wall_ns = std::chrono::duration_cast<ProfilingNanoseconds>(report_t1 - report_t0).count();
             notify_observer(observer, MeasurementStage::REPORTING_END, 0, observer_ctx);
         }
+    } catch (const FcmInitIntegrityFailure&) {
+        root_out["failure_phase"] = json::Value("ENGINE_INIT");
+        root_out["error_category"] = json::Value("INVARIANT_VIOLATION");
+        root_out["error_message"] = json::Value("FCM preparation failed integrity validation");
+        final_exit_code = ExitCode::STEP_FAILURE;
     } catch (const OrderCInitIntegrityFailure&) {
         root_out["failure_phase"] = json::Value("ENGINE_INIT");
         root_out["error_category"] = json::Value("INVARIANT_VIOLATION");

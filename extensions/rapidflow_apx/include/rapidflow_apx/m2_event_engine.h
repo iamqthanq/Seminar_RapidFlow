@@ -77,6 +77,36 @@ struct OrderCScratch {
     OrderCWork totals;
 };
 
+enum class FcmStatus { DISABLED, COMPLETE, CAP, INTEGRITY };
+
+struct FcmWork {
+    static constexpr uint32_t query_cap = 64;
+    static constexpr uint32_t stage_capacity = query_cap - 2;
+    static constexpr uint64_t default_limit = 1u << 22;
+
+    uint64_t limit = default_limit;
+    uint64_t charged = 0;
+    uint64_t reserved = 0;
+    uint64_t applied = 0;
+    uint64_t undone = 0;
+    uint64_t incident_records = 0;
+    uint64_t incident_lookups = 0;
+    uint64_t staged = 0;
+    uint64_t rejected_staged = 0;
+    uint64_t rejected = 0;
+    uint64_t descents = 0;
+    bool exhausted = false;
+
+    void charge(uint64_t units = 1);
+};
+
+struct FcmTotals {
+    DiagnosticCounter charged, reserved, applied, undone, unused;
+    DiagnosticCounter incident_records, incident_lookups, staged, rejected_staged, rejected, descents;
+    DiagnosticCounter exhausted_steps;
+    void accumulate(const FcmWork& step) noexcept;
+};
+
 class ApxResidualMissingState;
 
 #ifdef APX_RESIDUAL_TEST_TRACE
@@ -211,7 +241,7 @@ private:
         const ApxQuerySignatures* signatures,
         NeighborMode neighbor_mode, DmBState* dm_b,
         const FrontierOrder* frontier = nullptr, FrontierDiagnostics* diagnostics = nullptr,
-        OrderCScratch* order_c = nullptr
+        OrderCScratch* order_c = nullptr, FcmWork* fcm = nullptr
     );
     M2FaultHook fault_hook_{M2FaultHook::NONE};
 #ifdef APX_RESIDUAL_TEST_TRACE
@@ -221,6 +251,16 @@ private:
 #ifdef APX_NEIGHBOR_TEST_TRACE
     NeighborObserver neighbor_observer_;
 #endif
+
+    void descend_fused(
+        std::vector<uint32_t>& mapping, std::vector<bool>& used_data,
+        std::vector<EdgeCommitment>& status, uint32_t missing_count,
+        uint32_t assigned_count, uint32_t e, uint32_t v_q, uint32_t cand,
+        const ApxQueryPlan& query_plan, const ApxAuthoritativeGraph& snapshot,
+        ApxTupleSink& sink, EngineCounters& counters, StepProfiling* profiler,
+        size_t depth, Expansion* expansion, const uint32_t* rank,
+        FrontierDiagnostics* diagnostics, OrderCScratch* order_c, FcmWork& fcm
+    );
 
     void dfs_m2(
         std::vector<uint32_t>& mapping,
@@ -240,7 +280,7 @@ private:
         ApxNeighborBufferPool* pool,
         size_t depth,
         NeighborMode neighbor_mode, Expansion* expansion,
-        const uint32_t* rank, FrontierDiagnostics* diagnostics, OrderCScratch* order_c
+        const uint32_t* rank, FrontierDiagnostics* diagnostics, OrderCScratch* order_c, FcmWork* fcm
     );
 };
 
