@@ -1,0 +1,14 @@
+Gate,Requirement,Actual,Status,Evidence,Scope
+R01,Original archive preservation,1940 and 80 entries verified,PASS,preflight.txt,Historical
+R02,Reviewer mutations RED,7/7 reproduced,PASS,red.json,Original verifier
+R03,Reviewer mutations GREEN,7/7 rejected and originals admitted,PASS,green.json,R1 verifier
+R04,Fresh package,8/8 obligations,PASS,fresh/samples/summary.json,Local primary
+R05,Fresh rebuilt binary samples,8/8 obligations,PASS,rebuild-samples/summary.json,Existing pinned rebuild
+R06,Admission controls,29/29 rejected on each binary and two valid reports accepted,PASS,fresh/controls.json; rebuild-controls.json,Bounded samples
+R07,Separate exhaustive model,84 ENTERED and 84 EXITED and 15 snapshots per binary,PASS,independent-model-results.json,Contributor cross-check
+R08,Production preservation,Zero production or shared contract changes,PASS,preservation.txt,RF69-R1
+R09,Package manifest,39 verified entries,PASS,package-manifest.sha256,Fresh extraction
+R10,Kaggle qualification,Prepared not run,PENDING,e2_kaggle_cpu.md,Target execution
+R11,Real pair and official,Not authorized,PENDING,e2_rf69_r1_closure.md,Separate gates
+R12,Independent AI review,Contributor self-verification only,PENDING,e2_rf69_r1_closure.md,Manager review
+R13,Feature push,External receipt after evidence seal,PENDING,External push receipt,Existing PR70
