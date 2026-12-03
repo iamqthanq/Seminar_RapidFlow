@@ -1,0 +1,51 @@
+{
+  "release_id": "E2_C1_DM_B_LEGACY",
+  "freeze_status": "PROPOSED_FOR_FINAL_FREEZE",
+  "integration_commit": "11dc92c7b44d229167567908b8b784e5d41cd93a",
+  "integration_tree": "20d7e91ddda50413ef2b28c23be6be93e16742da",
+  "built_source_commit": "141b9e3d3b55db20b95070a88e543d3cb260baa4",
+  "built_source_tree": "8194355b29d463c50a2d3b35d6d399122bbec701",
+  "upstream_commit": "2ea4f4c35bcee95940a5e6c17a74a2a111afc2c1",
+  "binary_sha256": "7881fecc37b99803765a2cf875c09c4e4e1c0f66688ba3102c32dd09913bfb29",
+  "original_rc": {
+    "file": "RapidFlow_E2_RC_RF65_141b9e3.zip",
+    "sha256": "29b9deed67ca50e9b067751a33602d2db8320e0c7115f9d6964187665e9c7d25"
+  },
+  "research_candidate": {
+    "accepted_review_commit": "d5d8f3fafe4bea4c9788bd9bf9c7e8d0f4b8bede",
+    "binary_sha256": "8311616fe966f3d9348fd3b4675a20adf682f71a25ee789903952d601328be48",
+    "binary_build_basis": "95da0cfb0a6df47e8382a58ddbd51965b948303c plus sealed RF67 production patch"
+  },
+  "configuration": {
+    "engine": "m2",
+    "anchor_mode": "dm-b",
+    "frontier_order": "legacy",
+    "candidate_validation": "legacy",
+    "nlf_mode": "none",
+    "neighbor_mode": "legacy"
+  },
+  "required_cli_flags": ["--engine", "m2", "--anchor-mode", "dm-b", "--frontier-order", "legacy", "--candidate-validation", "legacy", "--nlf-mode", "none", "--neighbor-mode", "legacy"],
+  "transports": ["JSON workload", "raw signed-int64 graph/query/update", "RF40 managed manifest with relative dependencies"],
+  "output_semantics": "Injective typed D-R occurrence sets with full ordered original query coordinates and signed external IDs. ENTERED and EXITED are threshold membership transitions. Failed precommit work publishes no committed digest.",
+  "if3_digest_version": "if3-siphash24-le-v1",
+  "if4_scope": "Existing bound admission and fixture provenance only. Active DM-B required. IF-5 fixture results do not establish real-pair parity.",
+  "evidence": {
+    "index": "e2_research_evidence_index.md",
+    "rf65_manifest_sha256": "660260682a00e0f77c80735ef850b025c5a264d06346f11eddb393fe1a00676c",
+    "rf67_r1_manifest_sha256": "64020abd85548163193b31a7a848618f05f03bea7233a7dfd70118c3f3c18c10",
+    "rf67_independent_review": "https://github.com/iamqthanq/Seminar_RapidFlow/pull/68#pullrequestreview-6172617890"
+  },
+  "target_environment": {
+    "prebuilt": "Linux x86-64 with compatible system dynamic libraries",
+    "kaggle_status": "PREPARED_NOT_RUN",
+    "rebuild": "Separate candidate from pinned RF65 source and upstream. Record its own hash and requalify."
+  },
+  "authorization": {
+    "e2_proposed_configuration": "C1_DM_B_LEGACY",
+    "e2_final_configuration_frozen": false,
+    "real_e1_e2_pair_verified": false,
+    "official_measurement_authorized": false,
+    "production_source_changed": false,
+    "e2_novelty_proven": false
+  }
+}

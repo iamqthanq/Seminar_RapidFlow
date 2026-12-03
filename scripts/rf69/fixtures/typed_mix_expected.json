@@ -1,0 +1,86 @@
+{
+  "query_canonical_order": [
+    0,
+    1,
+    2,
+    3
+  ],
+  "steps": [
+    {
+      "entered_tuples": [
+        [
+          -7,
+          10,
+          42,
+          900
+        ],
+        [
+          -7,
+          900,
+          42,
+          10
+        ],
+        [
+          42,
+          10,
+          -7,
+          900
+        ],
+        [
+          42,
+          900,
+          -7,
+          10
+        ]
+      ],
+      "exited_tuples": [],
+      "if3": {
+        "n_entered": 4,
+        "n_exited": 0,
+        "digest": {
+          "count": 4,
+          "sum_h1": "88333727630d6dd6",
+          "xor_h2": "0994b7705ff74d9c"
+        }
+      }
+    },
+    {
+      "entered_tuples": [],
+      "exited_tuples": [
+        [
+          -7,
+          10,
+          42,
+          900
+        ],
+        [
+          -7,
+          900,
+          42,
+          10
+        ],
+        [
+          42,
+          10,
+          -7,
+          900
+        ],
+        [
+          42,
+          900,
+          -7,
+          10
+        ]
+      ],
+      "if3": {
+        "n_entered": 0,
+        "n_exited": 4,
+        "digest": {
+          "count": 4,
+          "sum_h1": "00dd41fdaa02e8ca",
+          "xor_h2": "ac993e9afb12fe90"
+        }
+      }
+    }
+  ]
+}

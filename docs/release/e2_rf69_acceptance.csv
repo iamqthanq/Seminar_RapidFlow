@@ -1,0 +1,23 @@
+Gate,Expected,Actual,Status,Evidence,Limitation
+A01,Exact integration identity,11dc92c / 20d7e91 verified,PASS,preflight.txt,PR66/68 merged; Issue67 closed
+A02,Original binary preservation,RF65 A/B and packaged native match pin,PASS,artifacts.txt; preservation.txt,Original build source kept separate
+A03,Original package preservation,Original RC bytes equal nested ZIP,PASS,preservation.txt; package.sha256,Nested copy
+A04,Configuration identity,Exact C1 flags plus active native checks,PASS,qualified-package/samples/summary.json,RF65 executable
+A05,Decision record,Proposed C1 and empirical limitations recorded,PASS,e2_final_freeze_decision.md,Pending manager
+A06,Manifest validation,"Explicit pins, byte and coverage checks",PASS,package-manifest.sha256,Trusted external ZIP digest
+A07,Fresh package extraction,Final ZIP verified and extracted separately,PASS,qualified-package.log,Local Linux x86-64
+A08,Exact samples,Seven RF65 obligations and one typed supplement,PASS,qualified-package/samples/summary.json,"Six RF65 success, one expected guard, plus one success"
+A09,Transport coverage,"JSON, raw, managed, signed IDs and Unicode",PASS,qualified-package/samples/summary.json,Bounded fixture inputs
+A10,IF-3 digest parity,Independent reference digest and exact tuple parity,PASS,qualified-package/samples,Successful fixtures
+A11,Resource failures,"Exit 4, rollback, publication and work-budget suffix",PASS,qualified-package/samples/SPARSE_RAW_rev-budget.json,Native single-process smoke
+A12,Active mode verification,DM-B active; legacy frontier and validation,PASS,qualified-package/controls.json,Fallback rejected
+A13,Admission negative controls,Eleven targeted rejects and valid positive,PASS,qualified-package/controls.json,Mutated copies
+A14,Kaggle preparation,Verified package CPU workflow and pinned rebuild,PASS,qualified-rebuild/summary.json,Local preparation
+A15,Kaggle target execution,Target run not performed,PENDING,e2_kaggle_cpu.md,Needs target receipts
+A16,Research evidence index,"Original archives, manifests, reviews and data paths listed",PASS,e2_research_evidence_index.md,Index only
+A17,Production and defaults preservation,Zero new changes to C++ and build/default surfaces,PASS,preservation.txt,Compared with integration
+A18,Shared contracts and fixture check,No shared edits; IF4/5 replay verified,PASS,interface-scope.json,Fixture-diagnostic only
+A19,E1 untouched,Issue62 remains independent; no E1 worktree edits,PASS,preflight.txt,Concurrent workstream
+A20,Reproduction instructions,"Build, fresh ZIP, fixture and verifier commands",PASS,e2_rf69_qualification.md,Rebuild has distinct binary identity
+A21,Evidence seal,SHA256SUMS and external verification receipt,PASS,SHA256SUMS,Final seal receipt recorded separately
+A22,Feature-only commit and push,Final workflow verification after seal,PENDING,External push receipt,Only feature branch; Draft review
