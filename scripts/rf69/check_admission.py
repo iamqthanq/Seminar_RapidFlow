@@ -54,9 +54,37 @@ def run(root, samples, output):
            lambda r:r["execution"].update(committed_steps=0))
     mutate("duplicate result", "duplicate event",
            lambda r:r["steps"][0]["entered_tuples"].append(r["steps"][0]["entered_tuples"][0]))
+    mutate("wrong computed lambda", "computed lambda", lambda r:r.update(computed_lambda=999))
+    mutate("wrong query budget", "query identity", lambda r:r["query_info"].update(k=0))
+    mutate("wrong semantics version", "schema/semantics version", lambda r:r.update(semantics_version="WRONG"))
+    mutate("wrong schema version", "schema/semantics version", lambda r:r.update(schema_version="WRONG"))
+    mutate("boolean query budget", "query identity", lambda r:r["query_info"].update(k=True))
+    mutate("wrong committed graph count", "committed graph state counts", lambda r:r["steps"][0]["graph_state"].update(edges_count=999))
+    mutate("wrong root committed emissions", "root emission accounting", lambda r:r["counters"].update(committed_emissions=999))
+    mutate("wrong committed codec", "committed codec state", lambda r:r["steps"][0]["codec_state"].update(edge_labels_count=999))
+    mutate("wrong vertex degree", "vertices/degree", lambda r:r["steps"][0]["graph_state"]["vertices"][0].update(degree=999))
+    mutate("wrong neighbors", "neighbors", lambda r:r["steps"][0]["graph_state"]["neighbors"].update({"0":[999]}))
+    mutate("wrong edge label type", "graph state edges", lambda r:r["steps"][0]["graph_state"]["edges"][0].update(label="0"))
+    mutate("wrong step emissions", "step emission accounting", lambda r:r["steps"][0]["step_counters"].update(raw_emissions=999))
+    budget_work = read(root/"examples/SPARSE_RAW_rev/workload.json")
+    budget_report = read(samples/"SPARSE_RAW_rev-budget.json")
+    budget_receipt = read(samples/"SPARSE_RAW_rev-budget.receipt.json")
+    def verify_budget(value):
+        verify_report(value, budget_work, expected(budget_work), "budget", budget_receipt["input_hashes"], 4)
+    def budget_mutate(name, reason, edit):
+        copy = deepcopy(budget_report)
+        edit(copy)
+        reject(name, reason, lambda:verify_budget(copy))
+    budget_mutate("wrong rollback codec", "rollback codec state", lambda r:r["steps"][0]["codec_state"].update(edge_labels_count=999))
+    budget_mutate("wrong rollback graph count", "rollback graph state counts", lambda r:r["steps"][0]["graph_state"].update(edges_count=999))
+    budget_mutate("wrong failed emission accounting", "failed emission accounting", lambda r:r["steps"][0]["step_counters"].update(raw_emissions=999))
+    budget_mutate("failed published digest", "failed step published digest", lambda r:r["steps"][0].update(if3={}))
+    budget_mutate("mutated suffix update", "step identity", lambda r:r["steps"][1].update(u=999))
+    budget_mutate("suffix fabricated state", "unexpected suffix execution", lambda r:r["steps"][1].update(codec_state={}))
     verify_manifest(root)
     verify(report)
-    write(output,dict(positive="PASS", controls=log))
+    verify_budget(budget_report)
+    write(output,dict(positive="PASS", valid_abort="PASS", controls=log))
 
 
 if __name__ == "__main__":

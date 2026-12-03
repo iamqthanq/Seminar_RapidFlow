@@ -1,10 +1,10 @@
 # Chuẩn bị qualification Kaggle CPU
 
-Trạng thái `PREPARED_NOT_RUN`. Upload ZIP dưới dạng input riêng của nhóm. Thay `TEAM_DATASET` bằng tên input và đối chiếu SHA-256 từ biên bản bàn giao trước khi giải nén.
+Trạng thái `PREPARED_NOT_RUN`. Upload ZIP dưới dạng input riêng của nhóm. Thay `TEAM_DATASET` bằng tên input. Bắt buộc so SHA-256 với biên bản RF69-R1 nhận qua kênh riêng trước khi giải nén; nếu không khớp thì dừng.
 
 ```bash
-sha256sum /kaggle/input/TEAM_DATASET/RapidFlow_E2_C1_Final_Handoff.zip
-unzip -q /kaggle/input/TEAM_DATASET/RapidFlow_E2_C1_Final_Handoff.zip -d /kaggle/working/rf69-extract
+printf '%s  %s\n' EXPECTED_SHA256 /kaggle/input/TEAM_DATASET/RapidFlow_E2_C1_Final_Handoff_R1.zip | sha256sum --strict -c -
+unzip -q /kaggle/input/TEAM_DATASET/RapidFlow_E2_C1_Final_Handoff_R1.zip -d /kaggle/working/rf69-extract
 cd /kaggle/working/rf69-extract/RapidFlow_E2_C1_Final_Handoff
 sha256sum --quiet -c SHA256SUMS
 chmod u+x bin/rapidflow_apx_native
@@ -12,7 +12,7 @@ python3 -B scripts/qualify_samples.py /kaggle/working/rf69-samples
 python3 -B scripts/check_admission.py . /kaggle/working/rf69-samples /kaggle/working/rf69-controls.json
 ```
 
-Gói dùng Python 3, GNU time, coreutils timeout, util-linux prlimit và ldd. `environment.json` ghi OS, CPU, kiến trúc, RAM, Python, stack và shared libraries. Báo cáo JSON, RSS, interval monotonic, process caps và hash từng mẫu nằm trong thư mục kết quả. Giữ cả receipt để xác nhận môi trường đích, active C1, tuple set, digest và resource failure.
+Gói dùng Python 3, GNU time, coreutils timeout, util-linux prlimit và ldd. `environment.json` ghi OS, CPU, kiến trúc, RAM, Python, stack và shared libraries. Báo cáo JSON, RSS, interval monotonic, process caps và hash từng mẫu nằm trong thư mục kết quả. Thay EXPECTED_SHA256 bằng digest thật đã nhận. Giữ cả receipt để xác nhận môi trường đích, active C1, tuple set, digest và resource failure.
 
 Nếu executable RF65 không tương thích, cung cấp hai Git repo đã có các object theo pin, qua nguồn nhóm cho phép. Dùng exact RF65 source và upstream. Trường hợp thiếu toolchain hoặc OpenSSL development là blocker môi trường.
 

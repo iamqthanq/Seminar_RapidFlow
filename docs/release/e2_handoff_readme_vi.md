@@ -1,6 +1,6 @@
 # RapidFlow E2 C1 · Bàn giao nhóm
 
-Executable đề xuất freeze là RF65 Release A/B, Linux x86-64. Xem `RELEASE_IDENTITY.json` và `BUILD_IDENTITY.json` để lấy hash và dependencies. Dùng thư mục kết quả mới ngoài package.
+Bản bàn giao RF69-R1: verifier đã kiểm tra thêm nhận dạng query, trạng thái graph/codec sau commit hoặc rollback và tổng số nghiệm. Executable đề xuất freeze là RF65 Release A/B, Linux x86-64. Xem `RELEASE_IDENTITY.json` và `BUILD_IDENTITY.json` để lấy hash và dependencies. Dùng thư mục kết quả mới ngoài package.
 
 ```bash
 sha256sum --quiet -c SHA256SUMS

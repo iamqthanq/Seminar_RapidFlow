@@ -14,7 +14,7 @@ import subprocess
 import sys
 import time
 
-from dstar_oracle import DStarDynamicOracle, DStarGraph, DStarUpdate
+from dstar_oracle import DStarDynamicOracle, DStarGraph, DStarUpdate, compute_edge_connectivity
 from reference import summarize
 
 CASES = ("SPARSE_RAW_rev", "T3_k1_rev", "UNICODE_EXACT", "unchanged_boundary", "TYPED_MIX")
@@ -77,7 +77,72 @@ def expected(work):
 
 
 def exact(obj, fields, reason):
-    require(all(k in obj and type(obj[k]) is type(v) and obj[k] == v for k, v in fields.items()), reason)
+    require(isinstance(obj, dict) and all(k in obj and same(obj[k], v) for k, v in fields.items()), reason)
+
+
+def same(actual, wanted):
+    """Type-strict recursive equality: bool/int and integer/string are distinct."""
+    if type(actual) is not type(wanted):
+        return False
+    if isinstance(wanted, dict):
+        return actual.keys() == wanted.keys() and all(same(actual[k], v) for k, v in wanted.items())
+    if isinstance(wanted, list):
+        return len(actual) == len(wanted) and all(same(a, b) for a, b in zip(actual, wanted))
+    return actual == wanted
+
+
+class SnapshotModel:
+    """Authoritative external-ID snapshot and committed typed-label codec counts."""
+    def __init__(self, work):
+        data, query = work["initial_graph"], work["query"]
+        self.vertices = {v["id"]: v["label"] for v in data["vertices"]}
+        self.edges = {tuple(sorted((e["u"], e["v"]))): e["label"] for e in data["edges"]}
+        self.vertex_labels = {(type(v["label"]), v["label"]) for g in (data, query) for v in g["vertices"]}
+        self.edge_labels = {(type(e["label"]), e["label"]) for g in (data, query) for e in g["edges"]}
+        self.query_count = len(query["vertices"])
+
+    def commit(self, change):
+        pair = tuple(sorted((change["u"], change["v"])))
+        if change["op"] in ("+", "INSERT"):
+            require(pair not in self.edges, "model insert existing edge")
+            self.edges[pair] = change["label"]
+        else:
+            require(change["op"] in ("-", "DELETE") and pair in self.edges
+                    and same(self.edges[pair], change["label"]), "model delete mismatch")
+            del self.edges[pair]
+        self.edge_labels.add((type(change["label"]), change["label"]))
+
+    def verify(self, step, phase):
+        state = step.get("graph_state")
+        reason = phase + " graph state"
+        exact(state, dict(vertices_count=len(self.vertices), edges_count=len(self.edges)), reason + " counts")
+        adj = {str(v): [] for v in self.vertices}
+        for u, v in self.edges:
+            adj[str(u)].append(v)
+            adj[str(v)].append(u)
+        vertices = [dict(id=v, label=label, degree=len(adj[str(v)])) for v, label in sorted(self.vertices.items())]
+        edges = [dict(u=u, v=v, label=label) for (u, v), label in sorted(self.edges.items())]
+        observed_vertices, observed_edges = state.get("vertices"), state.get("edges")
+        require(isinstance(observed_vertices, list) and isinstance(observed_edges, list), reason + " records")
+        require(all(isinstance(v, dict) and type(v.get("id")) is int for v in observed_vertices), reason + " vertex IDs")
+        require(all(isinstance(e, dict) and type(e.get("u")) is int and type(e.get("v")) is int
+                    for e in observed_edges), reason + " edge IDs")
+        normalized = [dict(e, u=min(e["u"], e["v"]), v=max(e["u"], e["v"])) for e in observed_edges]
+        require(same(sorted(observed_vertices, key=lambda v:v["id"]), vertices), reason + " vertices/degree")
+        require(same(sorted(normalized, key=lambda e:(e["u"], e["v"])), edges), reason + " edges")
+        neighbors = state.get("neighbors")
+        require(isinstance(neighbors, dict) and all(isinstance(v, list) and all(type(x) is int for x in v)
+                    for v in neighbors.values()), reason + " neighbors")
+        require(same({k:sorted(v) for k,v in neighbors.items()}, {k:sorted(v) for k,v in adj.items()}),
+                reason + " neighbors")
+        exact(step.get("codec_state"), dict(data_vertices_count=len(self.vertices),
+            query_vertices_count=self.query_count, vertex_labels_count=len(self.vertex_labels),
+            edge_labels_count=len(self.edge_labels)), phase + " codec state")
+
+
+def emissions(obj, committed, discarded, reason):
+    exact(obj, dict(committed_emissions=committed, discarded_emissions=discarded,
+                   raw_emissions=committed+discarded, unique_emissions=committed+discarded), reason)
 
 
 def admit_flags(flags):
@@ -89,6 +154,15 @@ def verify_report(report, work, oracle, transport, hashes, code):
                        requested_neighbor_mode="legacy", effective_neighbor_mode="legacy",
                        execution_purpose="correctness", profiling_enabled=False,
                        configuration_status="SUCCESS", configuration_initialized=True), "C1 native context")
+    exact(report, dict(schema_version="1.1.0", semantics_version="D-R-1.0",
+        measurement_schema_version=1, neighbor_configuration_version=2,
+        engine_name="m2", deep_diagnostics_enabled=True), "native schema/semantics version")
+    q = DStarGraph.from_dict(work["query"])
+    lam = compute_edge_connectivity(q)
+    require(type(work["k"]) is int and 0 <= work["k"] < lam, "input missing-edge budget")
+    exact(report, dict(computed_lambda=lam), "computed lambda")
+    exact(report.get("query_info"), dict(query_canonical_order=sorted(q.vertices), k=work["k"],
+        computed_lambda=lam, edges_count=len(q.edges), vertices_count=len(q.vertices)), "query identity")
     require("frontier_order" not in report, "unexpected frontier mode")
     require("candidate_validation" not in report, "unexpected candidate validation")
     exact(report["dm_b"], dict(requested_mode="dm-b", effective_mode="dm-b", metadata_status="COMPLETE",
@@ -118,8 +192,10 @@ def verify_report(report, work, oracle, transport, hashes, code):
     coordinates = report["query_canonical_order"]
     require(coordinates == oracle["query_canonical_order"] and all(type(x) is int for x in coordinates),
             "original query coordinates")
-    require(len(report["steps"]) == n, "step record count")
-    for i, (step, change, answer) in enumerate(zip(report["steps"], work["updates"], oracle["steps"])):
+    require(isinstance(report["steps"], list) and len(report["steps"]) == n, "step record count")
+    model = SnapshotModel(work)
+    total = discarded = 0
+    for i, (step, change, answer) in enumerate(zip(report["steps"], work["updates"], oracle["steps"], strict=True)):
         update = dict(change, op={"INSERT": "+", "DELETE": "-"}.get(change["op"], change["op"]))
         exact(step, dict(step_index=i, **update), "step identity")
         if budget:
@@ -130,13 +206,12 @@ def verify_report(report, work, oracle, transport, hashes, code):
             if i==0:
                 require(step["step_counters"]["committed_emissions"]==0 and step["error"] and
                         step["error"]==report["first_failure_message"]==report["error_message"], "failure accounting")
-                graph = step["graph_state"]
-                initial = work["initial_graph"]
-                vertices = lambda g: sorted((v["id"], v["label"]) for v in g["vertices"])
-                edges = lambda g: sorted((min(e["u"], e["v"]), max(e["u"], e["v"]), e["label"]) for e in g["edges"])
-                require(vertices(graph)==vertices(initial) and edges(graph)==edges(initial), "graph rollback")
+                discarded = step["step_counters"].get("discarded_emissions")
+                require(type(discarded) is int and discarded >= 0, "failed emission count")
+                emissions(step["step_counters"], 0, discarded, "failed emission accounting")
+                model.verify(step, "rollback")
             else:
-                require(not step["error"] and not any(k in step for k in ("graph_state","codec_state","step_counters")),
+                require(step["error"] == "" and not any(k in step for k in ("graph_state","codec_state","step_counters","dm_b","profiling")),
                         "unexpected suffix execution")
             continue
         exact(step, dict(status="SUCCESS", commit_status="COMMITTED", error_category="NONE", error=""),
@@ -150,7 +225,11 @@ def verify_report(report, work, oracle, transport, hashes, code):
             require(sorted(values)==answer[field], "independent M0 discrepancy")
             counts += len(values)
         exact(step, dict(if3=answer["if3"]), "independent IF-3 discrepancy")
-        exact(step["step_counters"], dict(committed_emissions=counts), "committed emission count")
+        emissions(step["step_counters"], counts, 0, "step emission accounting")
+        model.commit(change)
+        model.verify(step, "committed")
+        total += counts
+    emissions(report.get("counters"), total, discarded, "root emission accounting")
 
 
 def commands(folder, transport, root, manifest):

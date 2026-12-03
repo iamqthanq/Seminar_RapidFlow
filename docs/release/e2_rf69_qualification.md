@@ -1,4 +1,6 @@
-# RF69 · Qualification và bàn giao
+# RF69 · Qualification và bàn giao (historical original)
+
+Bản portable verifier và ZIP hiện hành đã được thay thế bởi [RF69-R1](e2_rf69_r1_closure.md). Các hash và kết quả bên dưới là lịch sử RF69 gốc, được giữ nguyên để truy vết.
 
 `E2_FINAL_HANDOFF_STATUS = READY_FOR_INDEPENDENT_REVIEW`
 `KAGGLE_QUALIFICATION_STATUS = PREPARED_NOT_RUN`
