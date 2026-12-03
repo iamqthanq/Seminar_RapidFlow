@@ -4,6 +4,10 @@
 
 Defer RTT-03 reduced metadata and static priority, RTT-04 effective degree and ORDER-C, and RTT-05 fused check-first. They are independent hypotheses. Effective degree is a possible dependency only of ORDER-C. QR-L3 and budget-aware candidate generation need separate proofs. RTT-06 per-vertex S2 and selective views and RTT-07 zero-copy, intersections, scratch and iterative DFS remain conditional. Reject component bridge pruning, global n−2 ball, LV-A prepass, direct exact NLF/intersections, and count-only or target-count shortcuts. Preserve optional P4b configurations.
 
+## RF63 consolidation recommendation
+
+RTT-01 through RTT-05 have completed their accepted scopes. The historical RTT-01 design below remains for provenance. RF63 supports DM-B Legacy as the structural reference for a separately authorized qualification gate. Static and ORDER-C have workload-specific diagnostic benefits. FCM remains optional. See the [consolidation report](e2_consolidation_report.md) and [next-gate decision](e2_next_optimization_gate.md). The current recommendation is to stop adding optimizations and prepare qualification. Production defaults, IF-4 admission and formal authorization are unchanged.
+
 ## RTT-01 proposal
 
 **Objective.** Build deterministic query-only LabelTriple and directed-orbit metadata. Leave DFS dispatch unchanged even when test code explicitly builds the metadata. No representative search, witness expansion, input parser, graph, transaction, policy or profiling changes.
