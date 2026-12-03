@@ -1,0 +1,14 @@
+Requirement,Source,Historical evidence,Fresh evidence,Gate,Status
+Injective typed non-induced original query maps,extensions/rapidflow_apx/src/m2_event_engine.cpp,RF60 exact native inventory,independent-m0.json and full-audit-final.json,Q-G22–Q-G30,PASS
+D-R k admission and missing relation cutoff,extensions/rapidflow_apx/src/query_plan.cpp,RF58 domain and ordering regression,full/bad-budget and full/wrong_edge_label,Q-G24–Q-G26,PASS
+Canonical coordinates and full directed orbit coverage,extensions/rapidflow_apx/src/query_orbit_plan.cpp,RTT-01 and RF63,C1 sparse inputs and orbit unit/fault logs,Q-G31–Q-G37,PASS
+Inverse expansion,extensions/rapidflow_apx/src/m2_event_engine.cpp,RTT-02 and RF63,full K4 and K3x3 differential,Q-G33 and Q-G37,PASS
+Optional ordering and candidate transition,extensions/rapidflow_apx/src/frontier_order.cpp and m2_event_engine.cpp,RF58 and RF60-B-R1,full twelve-arm modes and order/static/san boundary logs,Q-G38–Q-G42,PASS
+Input decoding and typed identities,tests/native/rapidflow_apx_engines/src/native_input.cpp and extensions/rapidflow_apx/src/typed_codec.cpp,RF60-B-R1 transport corrections,transport-controls and sparse/Unicode M0,Q-G43–Q-G48,PASS
+Authoritative snapshot and graph integrity,extensions/rapidflow_apx/src/authoritative_graph.cpp and transaction_manager.cpp,RF58/60 snapshot regression,full churn and native Order-C lifecycle,Q-G49–Q-G52,PASS
+Graph/result commit and abort semantics,extensions/rapidflow_apx/src/streaming_engine.cpp,RF60 transaction controls,transactions and san-faults and IF-4 delivery,Q-G53–Q-G56,PASS
+Exact result events and digest,shared/if3/src/result_processor.cpp,RF60 independent reference parity,if3.log and independent-m0.json and digest negative,Q-G57–Q-G61,PASS
+Semantic identity and fixture admission,tests/native/rapidflow_apx_engines/src/harness_runner.cpp,RF54 provenance plus paired fixture contract,if4/positive.attempt.json and supplement,Q-G62–Q-G67,PASS
+IF-5 ingestion and provenance reconciliation,scripts/qualify_if4_pair.py plus original handoff ledger.py,RF54 fixture-only ledger,if4/verdict.jsonl and if5-reconciliation.log,Q-G68–Q-G70,PASS
+Resource failure and distinct prefixes,tests/native/rapidflow_apx_engines/src/harness_runner.cpp and extensions/rapidflow_apx/src/streaming_engine.cpp,RF44 and RF60 controls,resource and transactions and controls-final.json,Q-G71–Q-G75,PASS
+Full inventory closure and package,scripts/verify_e2_final_qualification.py and scripts/reproduce_e2_final_qualification.sh,RF63-R1 exact-key lesson,full-audit-final.json and package-reproduction.log,Q-G76–Q-G82,PASS
