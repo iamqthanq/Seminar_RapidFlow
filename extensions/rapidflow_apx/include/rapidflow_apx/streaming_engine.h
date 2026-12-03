@@ -113,6 +113,7 @@ public:
 private:
     friend struct NativeDmBAccess;
     FrontierReport initialize_static_frontier();
+    FrontierReport initialize_order_h(uint64_t bytes, uint64_t touches, uint64_t work_limit);
     OrderCScratch::Status initialize_order_c(uint64_t bytes, uint64_t touches, uint64_t work_limit);
     std::unique_ptr<OrderCScratch> order_c_;
     FcmStatus initialize_fcm(uint64_t work_limit);

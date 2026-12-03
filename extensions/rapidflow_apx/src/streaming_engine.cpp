@@ -166,6 +166,21 @@ OrderCScratch::Status ApxStreamingEngine::initialize_order_c(uint64_t bytes, uin
     return code;
 }
 
+FrontierReport ApxStreamingEngine::initialize_order_h(uint64_t bytes, uint64_t touches, uint64_t work_limit) {
+    auto report = initialize_static_frontier();
+    if (report.status != FrontierStatus::COMPLETE) return report;
+    const auto scratch = OrderCScratch::prepare(query_plan_.get_vertices_count(), order_c_, bytes, touches);
+    if (scratch == OrderCScratch::Status::COMPLETE) {
+        order_c_->work.limit = work_limit;
+        return report;
+    }
+    frontier_.reset();
+    report.status = scratch == OrderCScratch::Status::CAP ? FrontierStatus::CAP :
+        scratch == OrderCScratch::Status::OPTIONAL_ALLOC ? FrontierStatus::OPTIONAL_ALLOC :
+        FrontierStatus::INTEGRITY;
+    return report;
+}
+
 FcmStatus ApxStreamingEngine::initialize_fcm(uint64_t work_limit) {
     if (fcm_ || engine_type_ != EngineType::M2 || requested_nlf_mode_ != NlfMode::NONE ||
         neighbor_mode_ != NeighborMode::LEGACY) {

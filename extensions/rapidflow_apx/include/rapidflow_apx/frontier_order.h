@@ -44,6 +44,8 @@ private:
 struct FrontierDiagnostics {
     DiagnosticCounter calls;
     DiagnosticCounter probes;
+    DiagnosticCounter hybrid_static_choices;
+    DiagnosticCounter hybrid_degree_choices;
 };
 
 } // namespace rapidflow_apx

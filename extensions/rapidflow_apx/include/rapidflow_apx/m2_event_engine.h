@@ -71,6 +71,9 @@ struct OrderCScratch {
     static uint64_t accounted_bytes(uint32_t n) noexcept;
     int select(const ApxQueryPlan& query, const ApxAuthoritativeGraph& snapshot,
                const std::vector<uint32_t>& mapping, const std::vector<EdgeCommitment>& status);
+    int select_hybrid(const ApxQueryPlan& query, const ApxAuthoritativeGraph& snapshot,
+                      const std::vector<uint32_t>& mapping, const std::vector<EdgeCommitment>& status,
+                      const uint32_t* rank, FrontierDiagnostics& diagnostics);
     const uint32_t size;
     std::unique_ptr<uint32_t[]> degree;
     OrderCWork work;
