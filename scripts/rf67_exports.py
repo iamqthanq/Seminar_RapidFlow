@@ -9,10 +9,10 @@ import math
 from pathlib import Path
 from statistics import mean, median
 
-from rf67_audit import PHASES, exact_keys, read_report
-from rf67_campaign import ARMS, classification, evaluated, key, ledger, scoped_plan, sealed_read
+from rf67_audit import PHASES, campaign, read_report
+from rf67_campaign import ARMS, classification, evaluated, sealed_read, selection_result
 from rf67_workloads import describe
-from verify_native_graph_input import load, save
+from verify_native_graph_input import load, save, sha
 
 STREAM="macro_timing.streaming_loop_wall_ns"
 METRICS=dict(dfs="counters.dfs_states",candidates="counters.candidate_evaluations",
@@ -77,15 +77,20 @@ def report_tables(root, output):
     all_rows=[]
     timings=defaultdict(list)
     archive_counts={}
+    reconciliation=[]
     for phase in PHASES:
-        _,required=scoped_plan(root,phase)
-        rows=ledger(root/phase/"attempts.jsonl")
-        exact_keys(rows,required)
-        archive_counts[phase]=dict(planned=len(required),launched=sum(r["launch"] for r in rows),
+        rows=campaign(root,phase,root/phase,reconciliation=reconciliation)
+        print(f"verified {phase} {len(rows)}",flush=True)
+        if phase=="screen":
+            recomputed=selection_result(plan,rows,sha(root/phase/"attempts.jsonl"))
+            if recomputed!=selection:
+                raise ValueError("strictly verified campaign changes the historical screening decision")
+        archive_counts[phase]=dict(planned=len(rows),launched=sum(r["launch"] for r in rows),
                                   outcomes=dict(Counter(r["status"] for r in rows)))
         all_rows.extend(rows)
         if phase in ("screen","confirm","holdout"):
             timings[phase]=rows
+    csv_rows(output/"evidence_reconciliation.csv",reconciliation)
     attempts=[]
     for r in all_rows:
         fields=dict(r["spec"],source=plan["pins"][r["spec"]["role"]]["source"],

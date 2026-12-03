@@ -17,12 +17,20 @@ case "$mode" in
   minimal)
     mkdir "$out"
     (cd "$root" && sha256sum --quiet -c SHA256SUMS)
-    python3 scripts/rf67_audit.py "$root" | tee "$out/audit.txt"
     python3 scripts/rf67_audit.py "$root" --controls "$out/negative-controls.json"
+    python3 scripts/rf67_r1_controls.py "$root" "$out/r1-controls.json"
     python3 scripts/rf67_exports.py "$root" "$out/exports" > "$out/results.txt"
     cmp "$out/exports/results.json" "$root/exports/results.json"
+    python3 scripts/rf67_r1_reconcile.py "$root" "$out/exports" "$out/reconciliation.json"
     ;;
-  export) python3 scripts/rf67_exports.py "$root" "$out" ;;
+  export)
+    (cd "$root" && sha256sum --quiet -c SHA256SUMS)
+    python3 scripts/rf67_exports.py "$root" "$out"
+    ;;
+  review-witnesses)
+    (( $# == 1 ))
+    python3 scripts/rf67_review_witnesses.py "$root" "$1" > "$out"
+    ;;
   hybrid) python3 scripts/rf67_hybrid.py "$out" ;;
   native-controls)
     (( $# == 1 ))

@@ -1,0 +1,49 @@
+Gate,Expected,Actual,Status,Evidence,Scope,Limitation
+A01,Exact original commit/tree,Reviewed 913618f and tree 1ec2b72,PASS,preflight.txt,RF67-R1,Git identity
+A02,Existing PR identity,PR 68 OPEN DRAFT and review pinned to exact original head,PASS,preflight.txt,RF67-R1,GitHub
+A03,Original evidence manifest,"13,600 entries verified",PASS,original-manifest.txt,RF67-R1,Original archive
+A04,Reviewer evidence manifest,117 entries verified,PASS,reviewer-manifest.txt,RF67-R1,Review archive
+A05,Preserved source and binary artifacts,All original hashes verified,PASS,artifacts-before.txt,RF67-R1,RF67 and approved artifacts
+B01,Original wall false acceptance,Screen ordinal 12 accepted by original checker,PASS,red-isolated.jsonl,RF67-R1,Exact mutation
+B02,Timing contract audited,"Monotonic outer, bracketing realtime, GNU centiseconds and native macro intervals documented",PASS,e2_deep_evaluation_r1_closure.md,RF67-R1,Clock boundaries
+B03,Historical receipt reconciliation,"All 4,092 main launch receipts reconciled",PASS,gnu-exit-recheck.txt,RF67-R1,Main ledger
+B04,Ranking-driving wall validation,Realtime and GNU cross-checks gate exports and recomputation,PASS,minimal-final/exports/evidence_reconciliation.csv,RF67-R1,No historical monotonic endpoints
+B05,Native timing relationships,Disjoint macro totals and T3 step containment tested,PASS,r1-controls-final.json,RF67-R1,Pinned native schema
+B06,Timing negative controls,"Inflated, deflated, invalid and forged receipt cases rejected",PASS,green-final.jsonl; r1-controls-final.json,RF67-R1,Copied evidence
+B07,"Valid short, long and timeout controls",Zero-display GNU time and actual timeout retained,PASS,r1-controls-final.json,RF67-R1,Historical receipts
+C01,Original NLF acceptance reproduced,Requested residual accepted by original checker,PASS,red-isolated.jsonl,RF67-R1,Exact mutation
+C02,Original failure-root acceptance reproduced,Contradictory success metadata accepted by original checker,PASS,red-isolated.jsonl,RF67-R1,Exact mutation
+C03,Exact requested and effective context,Required native fields and optional section provenance checked,PASS,minimal-final/exports/evidence_reconciliation.csv,RF67-R1,Parsed reports
+C04,Resource policy binding,External envelope plus native policy and guard profiles validated,PASS,r1-controls-final.json; gnu-exit-recheck.txt,RF67-R1,No complete report for signal or fatal delivery
+C05,Schema-aware success root,Success root rejects failure metadata and incomplete execution,PASS,r1-controls-final.json,RF67-R1,All RF67 original roles
+C06,Context negative controls,"NLF, neighbor, modes, fallback, purpose and resource mutations rejected",PASS,r1-controls-final.json,RF67-R1,Rehashed copies
+D01,Original prefix acceptance reproduced,Nonempty committed prefix with invalid value accepted by original checker,PASS,red-isolated.jsonl,RF67-R1,Exact mutation
+D02,All work-budget reports inventoried,"72 reports, 60 with zero commits, 12 with 32 commits",PASS,minimal-final/reconciliation.json,RF67-R1,Original campaign only
+D03,Completed prefix lifecycle,384 committed steps verified,PASS,minimal-final/reconciliation.json,RF67-R1,T1 work-budget outcomes
+D04,Completed prefix soundness,Typed graph replay and change boundary enforced,PASS,green-final.jsonl; minimal-final/reconciliation.json,RF67-R1,T1
+D05,Prefix completeness scoped,Nonempty NewSP prefixes have unavailable B0 completeness,PASS,minimal-final/reconciliation.json,RF67-R1,No independent set-completeness claim
+D06,Failed step integrity,No committed events or digest from failed step,PASS,r1-controls-final.json,RF67-R1,Discarded staging counted separately
+D07,Unattempted suffix integrity,"Exact updates, no publication, error/lifecycle checked",PASS,r1-controls-final.json,RF67-R1,T1 snapshot fields absent
+D08,Prefix negative controls,"Lifecycle, tuples, accounting and false completeness checked",PASS,r1-controls-final.json,RF67-R1,Conditional reference control uses synthetic comparison
+E01,All four original red controls green,4/4 rejected for target reasons,PASS,green-final.jsonl,RF67-R1,Exact original case keys
+E02,Original negative controls preserved,33 original negative controls pass,PASS,old-controls-final.json,RF67-R1,Copied source evidence
+E03,Positive controls preserved,Two original positive controls pass,PASS,old-controls-final.json,RF67-R1,Original control suite
+E04,FULL exact inventory closure,All nine sealed phase inventories reconcile,PASS,minimal-final/results.txt,RF67-R1,No inferred scope
+E05,"All 4,367 obligations audited","4,092 launches and 275 unlaunched capped obligations",PASS,minimal-final/reconciliation.json,RF67-R1,Archive audit
+E06,Censoring correctly reconciled,41 SIGXFSZ exit receipts and 275 planned censor exclusions,PASS,gnu-exit-recheck.txt; minimal-final/exports/evidence_reconciliation.csv,RF67-R1,Separate receipt and obligation populations
+F01,Original screening selection recomputed,"B0, C1, C3, C6",PASS,minimal-final/reconciliation.json,RF67-R1,Strictly admitted evidence
+F02,Confirmation recomputed,Both alternatives one benefit and seven inconclusive,PASS,minimal-final/reconciliation.json,RF67-R1,8 workloads
+F03,Holdout recomputed,"Both alternatives two benefits, one regression, 13 inconclusive",PASS,minimal-final/reconciliation.json,RF67-R1,16 workloads
+F04,Final recommendation verified,KEEP_C1,PASS,minimal-final/reconciliation.json,RF67-R1,No universal or IF-2 target claim
+F05,Original protocol unchanged,"Original thresholds, workloads and schedules retained",PASS,original-manifest.txt,RF67-R1,Archived measurements
+G01,Focused native replay,"111 launches across six phase scopes, two nonempty resource prefixes",PASS,focused-final-audit.log,RF67-R1,Preserved binaries
+G02,Minimal reproduction,"Strict archive audit, old and new controls, export and decision replay",PASS,minimal-final.log,RF67-R1,Archive verification only
+G03,Export reconciliation,Audited raw reports feed export. Original results byte-identical,PASS,export-comparison.txt,RF67-R1,Original exports retained
+G04,Original archive unchanged,Original seal verified before and after R1,PASS,preservation.log,RF67-R1,Original archive read only
+G05,All historical data preserved,"Original tables, reports, graph inputs and figures present",PASS,original-manifest.txt,RF67-R1,No overwritten files
+H01,Production source unchanged,Zero diff from reviewed RF67,PASS,preservation.log,RF67-R1,Includes C++ and harness
+H02,Defaults unchanged,Zero diff to native defaults and build inputs,PASS,preservation.log,RF67-R1,RF67 source pin
+H03,Shared contracts unchanged,No edits to IF-3 or IF-4/5 surfaces,PASS,preservation.log,RF67-R1,RF67 source pin
+H04,E1 unaffected,"No E1 worktree, source, process or Issue edits",PASS,preflight.txt; preservation.log,RF67-R1,Concurrent workstream
+H05,Protected refs verified,main and QuangThang unchanged,PASS,preservation.log,RF67-R1,Pinned GitHub refs
+H06,Feature-only commit and push,Pre-push acceptance snapshot. Confirm with separate push receipt,INCONCLUSIVE,R1 push receipt,RF67-R1,Receipt after seal

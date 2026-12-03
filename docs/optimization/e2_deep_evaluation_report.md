@@ -97,3 +97,7 @@ Median workload observations over the **same 19 complete, comparator-bound workl
 | Main ledger total | 4,367 | 4,092 | No warmups |
 
 Separate diagnostic launch accounting includes 11 native controls (3 under ASan/UBSan), 30 focused-replay attempts, and 139 launches in superseded attempts (138 precheck and one T2). The two resumed ledgers retain previously launched receipts at the same ordinals, which are counted once. Total fresh native launches including these separately scoped runs were 4,272. No campaign timings were imported from RF63. Independent M0 covered 42 distinct bounded cases and 84 updates with 307 ENTERED and 307 EXITED occurrences across distinct workloads.
+
+## RF67-R1 verification
+
+The original timing and research tables above retain their original provenance. The [R1 closure](e2_deep_evaluation_r1_closure.md) records stricter timing, native-context and committed-prefix verification, the red/green reviewer witnesses and decision recomputation.

@@ -17,6 +17,7 @@ import time
 
 from dstar_oracle import DStarGraph, DStarError
 from e2_consolidation import effective
+from rf67_integrity import native_context, native_timing, success_root, timing_receipt
 from rf67_workloads import CONFIRM, PROFILE
 from verify_dm_b import fixture, extra_fixtures, review_fixtures
 from verify_if3 import summarize
@@ -200,7 +201,7 @@ def verify_step_identity(step, update, index):
     return update
 
 
-def verify_work_budget(report, work):
+def verify_work_budget(spec, report, work, reference=None):
     category="WORK_BUDGET_EXCEEDED"
     failure=report["first_failing_step_index"]
     updates=work["updates"]
@@ -215,17 +216,22 @@ def verify_work_budget(report, work):
             "native work-guard execution counters")
     steps=report["steps"]
     require(len(steps)==len(updates),"native work-guard suffix cardinality")
-    for index,(step,update) in enumerate(zip(steps,updates,strict=True)):
-        verify_step_identity(step,update,index)
-        if index < failure:
-            require((step["status"],step["commit_status"],step["error_category"])==
-                    ("SUCCESS","COMMITTED","NONE"),"native work-guard completed prefix")
-            continue
+    verify_committed_steps(spec, report, work, failure, semantic=True, reference=reference)
+    failure_step=steps[failure]
+    require(failure_step["error"] and report["error_message"]==report["first_failure_message"]==failure_step["error"],
+            "native work-guard failure message")
+    for index in range(failure,len(updates)):
+        step=steps[index]
+        verify_step_identity(step,updates[index],index)
         state=("CALLBACK_ABORTED",category) if index==failure else ("UNATTEMPTED","NONE")
         require((step["status"],step["error_category"])==state and step["commit_status"]=="NOT_COMMITTED",
                 "native work-guard abort or suffix lifecycle")
         require(step["entered_tuples"]==step["exited_tuples"]==[] and "if3" not in step,
                 "native work-guard aborted publication")
+        require(index==failure or step["error"]=="","native work-guard suffix error")
+        require(not any(k in step for k in ("graph_state","codec_state","profiling")),
+                "unexpected work-guard snapshot or profiling state")
+    return failure
 
 
 def verify_output(spec, item, report, truth=None, semantic=False, work=None):
@@ -258,6 +264,12 @@ def verify_output(spec, item, report, truth=None, semantic=False, work=None):
         else:
             oracle=truth[1][2]
             require(len(oracle)==n,"M0 steps")
+    success_root(report)
+    return verify_committed_steps(spec, report, work, n, semantic, truth)
+
+
+def verify_committed_steps(spec, report, work, count, semantic=False, truth=None, reference=None):
+    order=sorted(v["id"] for v in work["query"]["vertices"])
     if semantic:
         graph=DStarGraph.from_dict(work["initial_graph"])
         q=DStarGraph.from_dict(work["query"])
@@ -267,10 +279,13 @@ def verify_output(spec, item, report, truth=None, semantic=False, work=None):
     canonical, sequence=hashlib.sha256(),hashlib.sha256()
     profiler=Counter()
     event_counts=Counter()
-    for index,(step,update) in enumerate(zip(steps,updates,strict=True)):
+    total=0
+    for index,(step,update) in enumerate(zip(report["steps"][:count],work["updates"][:count],strict=True)):
         update=verify_step_identity(step,update,index)
         require(step["status"]=="SUCCESS" and step["commit_status"]=="COMMITTED"
                 and step["error_category"]=="NONE" and step["error"]=="","step lifecycle")
+        if spec["track"]!="M0":
+            require("graph_state" not in step and "codec_state" not in step,"unexpected deep snapshots")
         if spec["track"]=="T3":
             phases=step["profiling"]
             require(all(type(ns) is int and ns>=0 for ns in phases.values()),"nonnegative step timing")
@@ -290,6 +305,7 @@ def verify_output(spec, item, report, truth=None, semantic=False, work=None):
                 require(len(t)==len(order) and len(set(t))==len(t) and all(type(v) is int for v in t),
                         "tuple arity, signed IDs or injectivity")
                 if semantic:
+                    require(all(v in graph.vertices for v in t),"tuple vertex outside data snapshot")
                     require([(type(graph.vertices[v]),graph.vertices[v]) for v in t]==labels,"typed vertex relation")
                     found=[]
                     for i,j,lab in qedges:
@@ -297,21 +313,43 @@ def verify_output(spec, item, report, truth=None, semantic=False, work=None):
                         l=graph.edges.get(edge)
                         if (type(l),l)==lab:
                             found.append(edge)
-                    require(len(qedges)-len(found)==work["k"] and tuple(sorted((a,b))) in found,
-                            "strict event relation/anchor")
+                    # With an injective tuple, the changed data edge can
+                    # realize at most one typed query relation. The event
+                    # direction fixes which side has that relation present.
+                    require(tuple(sorted((a,b))) in found,"strict event anchor/typed edge")
+                    require(len(qedges)-len(found)==work["k"],"strict event missing-edge threshold")
             if truth is not None and spec["track"]!="M0":
-                require(set(tuples)==set(getattr(oracle[index][1],"entered" if kind==1 else "exited")),"M0 tuple set")
+                require(set(tuples)==set(getattr(truth[1][2][index][1],"entered" if kind==1 else "exited")),"M0 tuple set")
+            if reference is not None:
+                require(sorted(tuples)==list(map(tuple, reference[index][kind-1])),
+                        "committed prefix reference tuple set")
             encoded=lambda seq: json.dumps([index,kind,seq],separators=(",",":")).encode()
             canonical.update(encoded(sorted(tuples)))
             sequence.update(encoded(tuples))
             events.extend((kind,t) for t in tuples)
             event_counts[field]+=len(tuples)
+        total += len(events)
+        for field in ("raw_emissions","unique_emissions","committed_emissions","discarded_emissions"):
+            expected=0 if field=="discarded_emissions" else len(events)
+            observed=step["step_counters"][field]
+            require(type(observed) is int and observed==expected,"step emission count")
         if spec["digest"]:
             require(step["if3"]==summarize(events),"reference IF-3 digest")
         else:
             require("if3" not in step,"unexpected digest")
         if semantic and not ins:
             graph.remove_edge(a,b,update["label"])
+    discarded=0
+    if count<len(work["updates"]):
+        failed_counts=report["steps"][count]["step_counters"]
+        discarded=failed_counts["discarded_emissions"]
+        require(type(discarded) is int and discarded>=0 and
+                failed_counts["raw_emissions"]==failed_counts["unique_emissions"]==discarded
+                and failed_counts["committed_emissions"]==0,"failed step emission accounting")
+    for field,expected in (("raw_emissions",total+discarded),("unique_emissions",total+discarded),
+                           ("committed_emissions",total),("discarded_emissions",discarded)):
+        observed=report["counters"][field]
+        require(type(observed) is int and observed==expected,"root emission count")
     if spec["track"]=="T3":
         require(dict(profiler)==report["profiling"]["cumulative"],"profile cumulative step timing")
         require(profiler["step_total_ns"]<=report["macro_timing"]["streaming_loop_wall_ns"],
@@ -363,7 +401,9 @@ def run_attempt(plan,spec,folder,truth,semantic,work,condition):
             row["exit"]=subprocess.run(launcher, stdout=log,stderr=subprocess.STDOUT,timeout=34,check=False).returncode
         except subprocess.TimeoutExpired:
             row["exit"]=124
-    row.update(wall_ns=time.monotonic_ns()-start,end_ns=time.time_ns())
+    end=time.monotonic_ns()
+    row.update(wall_ns=end-start,end_ns=time.time_ns(),monotonic_start_ns=start,
+               monotonic_end_ns=end,monotonic_clock="time.monotonic_ns/v1")
     if receipt.is_file():
         try:
             rss,user,system,outer=receipt.read_text().splitlines()[-1].split()
@@ -397,18 +437,19 @@ def run_attempt(plan,spec,folder,truth,semantic,work,condition):
         status="RESOURCE_LIMITED"
         if row["error_category"]=="WORK_BUDGET_EXCEEDED":
             try:
-                verify_work_budget(report,work)
+                native_context(spec, plan["cases"][spec["case"]], plan["arms"][spec["arm"]], report,
+                               work, LIMIT["address_mib"]*1024**2)
+                verify_work_budget(spec,report,work)
             except (ValueError,KeyError) as err:
                 row["reason"]=str(err)
                 status="FAIL"
     elif report and row["exit"]==0:
         try:
             row.update(verify_output(spec,plan["cases"][spec["case"]],report,truth,semantic,work))
-            for k,v in report.get("macro_timing",{}).items():
-                if k.endswith("_ns"):
-                    require(type(v) is int and 0<=v<=row["wall_ns"],f"timer boundary {k}")
-            require(report["resource_policy"]["effective_address_space_limit_bytes"]==LIMIT["address_mib"]*1024**2,
-                    "process resource envelope")
+            native_context(spec, plan["cases"][spec["case"]], plan["arms"][spec["arm"]], report,
+                           work, LIMIT["address_mib"]*1024**2)
+            native_timing(report,row["wall_ns"])
+            timing_receipt({**row,"status":"PASS"},receipt)
             status="PASS" if tuple(row["effective"])==tuple(plan["arms"][spec["arm"]]) else "FALLBACK"
         except (ValueError,KeyError,DStarError,TypeError) as err:
             row["reason"]=str(err)
@@ -591,7 +632,7 @@ def evaluated(rows,phase,reference="C1"):
             continue
         base=table.get((name,rep,reference))
         if not base or any(r["status"]!="PASS" or r.get("reference") in (None,"UNAVAILABLE") or
-                not r["host"]["rankable"] for r in (base,row)):
+                not r["host"]["rankable"] or r.get("timing_integrity_status")!="VERIFIED" for r in (base,row)):
             pairs[name,arm].append(None)
             continue
         metric="macro_timing.streaming_loop_wall_ns"
@@ -633,7 +674,9 @@ def selection_result(plan,rows,source_hash):
 def selection(root):
     plan=sealed_read(root/"plan.json")
     source=root/"screen/attempts.jsonl"
-    result=selection_result(plan,ledger(source),sha(source))
+    from rf67_audit import campaign
+    checked=campaign(root,"screen",source.parent)
+    result=selection_result(plan,checked,sha(source))
     chosen=result["arms"]
     sealed_write(root/"selection.json",result)
     sealed_write(root/"validation-schedule.json",{
