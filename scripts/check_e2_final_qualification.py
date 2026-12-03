@@ -13,7 +13,7 @@ from verify_e2_final_qualification import C1, audit
 from verify_native_graph_input import load, save, sha
 
 
-def controls(plan, pins, original, output):
+def controls(plan, pins, original, output, witnesses=None):
     inventory = load(original / "inventory.json")
     ledger = [json.loads(line) for line in (original / "attempts.jsonl").read_text().splitlines()]
     cases = ["SPARSE_RAW_rev"]
@@ -30,7 +30,7 @@ def controls(plan, pins, original, output):
                 if field in row:
                     row[field] = [part.replace(str(original), str(root)) for part in row[field]]
 
-        def check(name, rows, specs, scope="full", requested=None, reason=None):
+        def check(name, rows, specs, scope="full", requested=None, reason=None, mutation=None):
             save(root / "inventory.json", specs)
             (root / "attempts.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
             stream = io.StringIO()
@@ -45,9 +45,15 @@ def controls(plan, pins, original, output):
             if reason is None:
                 if rc:
                     raise ValueError(f"{name}: {observed}")
+            elif mutation is not None:
+                actual = json.loads(observed)["errors"].get(mutation["attempt"])
+                if rc != 1 or actual is None or reason not in actual:
+                    raise ValueError(f"{name}: expected {reason}, got {observed}")
+                mutation["actual_reason"] = actual
             elif not rc or reason not in observed:
                 raise ValueError(f"{name}: expected {reason}, got {observed}")
-            results.append(dict(control=name, rejected=bool(reason), observed=observed))
+            results.append(dict(control=name, rejected=bool(reason), observed=observed,
+                                exit=rc, scope=scope, expected_reason=reason, mutation=mutation))
 
         subset = [r for r in base if r["spec"]["case"] not in cases]
         filtered = [s for s in inventory if s["case"] not in cases]
@@ -96,6 +102,84 @@ def controls(plan, pins, original, output):
             modified[match]["report_sha256"] = sha(stamp)
             check(name, modified, inventory, reason=reason)
         stamp.write_bytes(positive)
+        budget_slot = next(i for i, row in enumerate(base)
+                           if row["spec"]["kind"] == "budget" and row["spec"]["modes"] == C1)
+        singleton = next(i for i, row in enumerate(base)
+                         if row["spec"]["case"] == "K2_k0" and row["spec"]["kind"] == "exact")
+        failed = ("steps", 0)
+        suffix = ("steps", 1)
+        deleted = object()
+        if witnesses:
+            witnesses.mkdir()
+
+        def mutate(name, slot, path, after, reason):
+            row = base[slot]
+            report_path = root / row["report"]
+            original_bytes = report_path.read_bytes()
+            report = json.loads(original_bytes)
+            target = report
+            for index in path[:-1]:
+                target = target[index]
+            key = path[-1]
+            before = deepcopy(target[key]) if isinstance(target, list) or key in target else None
+            if after is deleted:
+                del target[key]
+            else:
+                target[key] = after
+            save(report_path, report)
+            changes = deepcopy(base)
+            changes[slot]["report_sha256"] = sha(report_path)
+            if witnesses:
+                folder = witnesses / name
+                folder.mkdir()
+                (folder / "original.json").write_bytes(original_bytes)
+                (folder / "mutated.json").write_bytes(report_path.read_bytes())
+            mutation = dict(attempt=row["spec"]["id"], field=path, before=before,
+                            after=after if after is not deleted else None,
+                            operation="delete" if after is deleted else "set",
+                            original_sha256=row["report_sha256"], mutated_sha256=sha(report_path))
+            try:
+                check(name, changes, inventory, reason=reason, mutation=mutation)
+            finally:
+                report_path.write_bytes(original_bytes)
+
+        for name, path, value, reason in (
+            ("N01-budget-edge-count", (*failed, "graph_state", "edges_count"), 6, "failed graph rollback:"),
+            ("N02-suffix-endpoint", (*suffix, "u"), 123456, "unattempted step identity: u"),
+            ("N03-failed-commit", (*failed, "commit_status"), "COMMITTED", "failed step lifecycle: commit_status"),
+            ("N06-budget-edge-label", (*failed, "graph_state", "edges", 0, "label"), "0", "expected edge"),
+            ("N07-budget-degree", (*failed, "graph_state", "vertices", 0, "degree"), 99, "degree mismatch"),
+            ("N08-budget-codec", (*failed, "codec_state", "edge_labels_count"), 2, "failed codec rollback"),
+            ("N09-failed-update-label", (*failed, "label"), False, "failed step identity: label"),
+            ("N10-failed-category", (*failed, "error_category"), "NONE", "failed step lifecycle: error_category"),
+            ("N11-first-failing-index", ("first_failing_step_index",), 1, "failed report lifecycle: first_failing_step_index"),
+            ("N12-budget-delivered", ("execution", "delivered_steps"), 0, "resource execution accounting: delivered_steps"),
+            ("N13-truncated-suffix", suffix, deleted, "step record count"),
+            ("N14-suffix-status", (*suffix, "status"), "SUCCESS", "unattempted step lifecycle: status"),
+            ("N15-suffix-digest", (*suffix, "if3"), {}, "unattempted step result publication"),
+            ("N21-budget-committed-emission", (*failed, "step_counters", "committed_emissions"), 1, "failed step publication"),
+            ("N22-failed-empty-digest", (*failed, "if3"), {}, "failed step result publication"),
+            ("N23-suffix-commit", (*suffix, "commit_status"), "COMMITTED", "unattempted step lifecycle: commit_status"),
+            ("N24-suffix-op", (*suffix, "op"), "+", "unattempted step identity: op"),
+            ("N25-suffix-label", (*suffix, "label"), "0", "unattempted step identity: label"),
+            ("N26-suffix-duplicate-index", (*suffix, "step_index"), 0, "unattempted step identity: step_index"),
+            ("N27-suffix-tuples", (*suffix, "entered_tuples"), [[1, 2, 3, 4]], "unattempted step result publication"),
+            ("N28-budget-neighbors", (*failed, "graph_state", "neighbors", "-7"), [900], "neighbor"),
+        ):
+            mutate(name, budget_slot, path, value, reason)
+        for name, path, value, reason in (
+            ("N04-singleton-edge-codec", (*failed, "codec_state", "edge_labels_count"), 99, "successful codec state: edge_labels_count"),
+            ("N05-singleton-step-index", (*failed, "step_index"), 99, "success step identity: step_index"),
+            ("N16-singleton-missing-codec", (*failed, "codec_state", "edge_labels_count"), deleted, "successful codec state: edge_labels_count"),
+            ("N17-singleton-vertex-label-codec", (*failed, "codec_state", "vertex_labels_count"), True, "successful codec state: vertex_labels_count"),
+            ("N18-singleton-data-count", (*failed, "codec_state", "data_vertices_count"), 99, "successful codec state: data_vertices_count"),
+            ("N19-singleton-duplicate-step-index", (*suffix, "step_index"), 0, "success step identity: step_index"),
+            ("N20-singleton-update-identity", (*failed, "u"), 123456, "success step identity: u"),
+            ("N29-singleton-success-lifecycle", (*failed, "error_category"), "WORK_BUDGET_EXCEEDED", "successful step lifecycle"),
+            ("N30-singleton-case-context", ("case_id",), "foreign", "report context: case_id"),
+        ):
+            mutate(name, singleton, path, value, reason)
+
         check("valid-full", base, inventory)
         duplicate_plan = Path(d) / "duplicate-plan"
         duplicate_plan.mkdir()
@@ -123,5 +207,6 @@ if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     for arg in ("plan", "pins", "campaign", "output"):
         cli.add_argument(arg, type=lambda p: Path(p).resolve())
+    cli.add_argument("--witnesses", type=Path)
     args = cli.parse_args()
-    controls(args.plan, args.pins, args.campaign, args.output)
+    controls(args.plan, args.pins, args.campaign, args.output, args.witnesses)

@@ -8,13 +8,13 @@ from pathlib import Path
 import subprocess
 import time
 
-from dstar_oracle import DStarError, ResourceLimitError
+from dstar_oracle import DStarError, DStarGraph, ResourceLimitError
 from e2_consolidation import effective
 from verify_dm_b import fixture, extra_fixtures, review_fixtures
 from verify_if3 import check_steps
 from verify_native_graph_controls import convert
+from run_rapidflow_apx_engines import validate_graph_state
 from verify_native_graph_input import load, m0_steps, normalize_timing, raw_args, save, sha, verify_m0
-
 
 SOURCE = ("141b9e3d3b55db20b95070a88e543d3cb260baa4",
           "8194355b29d463c50a2d3b35d6d399122bbec701")
@@ -206,12 +206,139 @@ def oracle(root, name, cache):
         obj = load(root / name / "workload.json")
         require(len(obj["query"]["vertices"]) <= 6 and len(obj["initial_graph"]["vertices"]) <= 8
                 and len(obj["updates"]) <= 6, "oracle effort bounds")
-        cache[name] = m0_steps(obj)
+        cache[name] = (obj, m0_steps(obj), expected_states(obj))
     return cache[name]
 
 
-def validate(spec, row, report, truth):
-    name = spec["case"]
+def expected_states(work):
+    """Codec counts per committed prefix, with prefix zero representing initialization."""
+    graphs = (work["initial_graph"], work["query"])
+
+    def labels(records):
+        return {(type(row["label"]), row["label"]) for row in records}
+
+    edge_labels = labels(edge for graph in graphs for edge in graph["edges"])
+    counts = dict(data_vertices_count=len(graphs[0]["vertices"]),
+                  query_vertices_count=len(graphs[1]["vertices"]),
+                  vertex_labels_count=len(labels(v for graph in graphs for v in graph["vertices"])))
+    codecs = [dict(counts, edge_labels_count=len(edge_labels))]
+    for update in work["updates"]:
+        edge_labels.update(labels([update]))
+        codecs.append(dict(counts, edge_labels_count=len(edge_labels)))
+    return DStarGraph.from_dict(graphs[0]), codecs
+
+
+def exact_fields(observed, expected, message):
+    require(isinstance(observed, dict), f"{message}: invalid object")
+    for key, value in expected.items():
+        got = observed.get(key)
+        require(type(got) is type(value) and got == value,
+                f"{message}: {key}: expected {value!r}, got {got!r}")
+
+
+def validate_context(spec, row, report, work, plan_root):
+    transport = spec["transport"]
+    files = row["input_files"]
+    if transport == "json":
+        case_id = work["case_id"]
+        require(report["raw_input_sha256"] == files["workload.json"], "native input hash")
+    else:
+        folder = plan_root / spec["case"]
+        command = row["command"]
+        provenance = report["input_provenance"]
+        if transport == "raw":
+            case_id = Path(command[command.index("-d") + 1]).stem
+            expected = {field: files[str(Path(command[command.index(flag) + 1]).relative_to(folder))]
+                        for field, flag in (("data_graph_sha256", "-d"), ("query_graph_sha256", "-q"),
+                                            ("stream_sha256", "-u"))}
+        else:
+            path = Path(command[command.index("--manifest") + 1])
+            manifest = load(path)
+            case_id = str(manifest.get("case_id", manifest["dataset_id"]))
+            expected = {"manifest_sha256": files[str(path.relative_to(folder))]}
+            for field in ("data_graph", "query_graph", "stream", "codec"):
+                dependency = path.parent / manifest[f"{field}_path"]
+                expected[f"{field}_sha256"] = files[str(dependency.resolve().relative_to(folder))]
+        exact_fields(provenance, expected, "native transport input hash")
+    exact_fields(report, dict(case_id=case_id, execution_purpose="correctness",
+                             requested_nlf_mode="none", requested_neighbor_mode="legacy"),
+                 "report context")
+    if spec["digest"]:
+        require(report["if3_digest_version"] == "if3-siphash24-le-v1", "digest version")
+    else:
+        require("if3_digest_version" not in report, "digest version on digest-disabled report")
+
+
+def validate_steps(spec, report, model, failure=None):
+    """Validate correctness records against the sealed stream and a committed-prefix model."""
+    work, truth, (initial_graph, codecs) = model
+    order, _, oracle_steps = truth
+    size = len(oracle_steps)
+    steps = report["steps"]
+    require(isinstance(steps, list) and len(steps) == size, "step record count")
+    observed_order = report["query_canonical_order"]
+    require(isinstance(observed_order, list) and all(type(v) is int for v in observed_order)
+            and observed_order == order, "query coordinates")
+    completed = size if failure is None else failure[0]
+    failed = int(failure is not None)
+    attempted = completed + failed
+    exact_fields(report["execution"], dict(total_steps=size, attempted_steps=attempted,
+                 completed_steps=completed, committed_steps=completed, delivered_steps=attempted,
+                 failed_steps=failed, unattempted_steps=size - attempted),
+                 "incomplete run accounting" if failure is None else "resource execution accounting")
+    if failure is None:
+        exact_fields(report, dict(status="SUCCESS", error_category="NONE", error_message=""),
+                     "successful report lifecycle")
+        require(not any(k in report for k in ("first_failing_step_index", "first_failure_category",
+                                              "first_failure_message")), "success has failure metadata")
+    else:
+        index, status, category = failure
+        exact_fields(report, dict(status="FAIL", error_category=category,
+                                  first_failure_category=category, first_failing_step_index=index),
+                     "failed report lifecycle")
+        error = steps[index].get("error")
+        require(isinstance(error, str) and bool(error) and report["first_failure_message"] == error
+                and report["error_message"] == error, "failed report error metadata")
+    for index, (step, (update, _, _, _)) in enumerate(zip(steps, oracle_steps, strict=True)):
+        phase = "success" if index < completed else "failed" if index == completed else "unattempted"
+        exact_fields(step, dict(step_index=index, **update), f"{phase} step identity")
+        if index < completed:
+            exact_fields(step, dict(status="SUCCESS", commit_status="COMMITTED",
+                                    error_category="NONE", error=""), "successful step lifecycle")
+            if not spec["digest"]:
+                require("if3" not in step, "digest-disabled step publication")
+            # Both frozen V2 reports in this sealed plan supply all four fields.
+            exact_fields(step.get("codec_state"), codecs[index + 1], "successful codec state")
+            continue
+        require(step.get("entered_tuples") == [] and step.get("exited_tuples") == []
+                and "if3" not in step, f"{phase} step result publication")
+        if index == completed:
+            exact_fields(step, dict(status=status, commit_status="NOT_COMMITTED", error_category=category),
+                         "failed step lifecycle")
+            exact_fields(step["step_counters"], {"committed_emissions": 0}, "failed step publication")
+            prior = initial_graph if index == 0 else oracle_steps[index - 1][2]
+            ok, detail = validate_graph_state(step.get("graph_state"), prior, work["case_id"], "m2", index)
+            require(ok, f"failed graph rollback: {detail}")
+            exact_fields(step.get("codec_state"), codecs[index], "failed codec rollback")
+        else:
+            exact_fields(step, dict(status="UNATTEMPTED", commit_status="NOT_COMMITTED",
+                                    error_category="NONE", error=""), "unattempted step lifecycle")
+            require(not any(k in step for k in ("graph_state", "codec_state", "step_counters")),
+                    "unattempted step contains execution state")
+    if failure is not None:
+        committed_events = sum(len(s["entered_tuples"]) + len(s["exited_tuples"]) for s in steps[:completed])
+        exact_fields(report["counters"], {"committed_emissions": committed_events},
+                     "failed report publication")
+    if completed:
+        prefix_truth = (order, truth[1], oracle_steps[:completed])
+        prefix_report = dict(report, steps=steps[:completed])
+        if spec["digest"]:
+            check_steps(prefix_report, prefix_truth, work["case_id"])
+        else:
+            verify_m0(prefix_report, prefix_truth, work["case_id"], "m2")
+
+
+def validate(spec, row, report, model, plan_root):
     seen = report.get("error_category", "CLI_ARG_ERROR" if row["exit"] == 1 else "NO_REPORT")
     require((row["exit"], seen) == (spec["code"], spec["category"]),
             f"exit/category {row['exit']}/{seen}, expected {spec['code']}/{spec['category']}")
@@ -219,7 +346,7 @@ def validate(spec, row, report, truth):
         require(not any(s.get("commit_status") == "COMMITTED" for s in report.get("steps", [])),
                 "invalid workload unexpectedly committed")
         return "EXPECTED_REJECTION"
-    execution = report["execution"]
+    validate_context(spec, row, report, model[0], plan_root)
     require(report["engine"] == "m2" and report["effective_nlf_mode"] == "none"
             and report["effective_neighbor_mode"] == "legacy", "effective engine/NLF/neighbor")
     requested = [report.get("dm_b", {}).get("requested_mode", "legacy"),
@@ -233,20 +360,18 @@ def validate(spec, row, report, truth):
         "effective_address_space_limit_bytes")), "resource envelope")
     require(list(effective(report)) == spec["modes"], "effective mode or fallback")
     if spec["kind"] == "budget":
-        require(execution["committed_steps"] == 0 and execution["completed_steps"] == 0
-                and execution["failed_steps"] == 1 and execution["unattempted_steps"] > 0
-                and not any(s.get("if3") or s.get("entered_tuples") or s.get("exited_tuples")
-                            for s in report["steps"]), "censored prefix or result publication")
+        # The existing sealed plan's budget kind specifies a first-update abort
+        # with no recovery. Future plans can declare a later failure_index.
+        index = spec.get("failure_index", 0)
+        require(type(index) is int and 0 <= index < len(model[1][2]), "planned failure index")
+        extra = spec["extra"]
+        require("--max-work" in extra and "--continue-on-error" not in extra, "budget plan")
+        limit = int(extra[extra.index("--max-work") + 1])
+        exact_fields(report["work_budget"], dict(cli_requested_limit=limit, effective_limit=limit),
+                     "planned work limit")
+        validate_steps(spec, report, model, (index, "CALLBACK_ABORTED", spec["category"]))
         return "EXPECTED_RESOURCE_LIMIT"
-    size = len(truth[2])
-    require(report["status"] == "SUCCESS" and all(execution[k] == size for k in
-            ("total_steps", "attempted_steps", "completed_steps", "committed_steps", "delivered_steps"))
-            and not execution["failed_steps"] and not execution["unattempted_steps"],
-            "incomplete run promoted to complete")
-    if spec["digest"]:
-        check_steps(report, truth, name)
-    else:
-        verify_m0(report, truth, name, "m2")
+    validate_steps(spec, report, model)
     return "PASS"
 
 
@@ -277,7 +402,7 @@ def run(args):
                 if name in blocked:
                     raise ResourceLimitError(blocked[name])
                 require(time.monotonic() - start <= POLICY["campaign_seconds"], "campaign time envelope")
-                truth = oracle(args.plan, name, cache) if spec["kind"] == "exact" else None
+                model = oracle(args.plan, name, cache) if spec["kind"] != "reject" else None
                 san = role == "san"
                 env = os.environ.copy()
                 if san:
@@ -293,7 +418,7 @@ def run(args):
                     row.update(report=str(report.relative_to(args.output)), report_sha256=sha(report))
                 payload = load(report) if report.is_file() else {}
                 row["effective"] = list(effective(payload)) if "steps" in payload else None
-                row["status"] = validate(spec, row, payload, truth)
+                row["status"] = validate(spec, row, payload, model, args.plan)
             except KeyboardInterrupt:
                 interrupted = True
                 row.update(status="INTERRUPTED", reason="operator interrupted")
@@ -302,7 +427,7 @@ def run(args):
             except DStarError as error:
                 blocked[name] = str(error)
                 row.update(status="ORACLE_BLOCKED", reason=str(error))
-            except (ValueError, KeyError, OSError, subprocess.TimeoutExpired) as error:
+            except (ValueError, KeyError, OSError, TypeError, subprocess.TimeoutExpired) as error:
                 row.update(status="FAIL", reason=str(error))
             ledger.write(json.dumps(row) + "\n")
             ledger.flush()
@@ -351,16 +476,13 @@ def audit(args):
                 require(row["report"] == str(report_path.relative_to(args.output))
                         and row["report_sha256"] == sha(report_path), "report receipt")
                 report = load(report_path)
-                if spec["kind"] == "exact" and spec["transport"] == "json":
-                    require(report["raw_input_sha256"] == row["input_files"]["workload.json"],
-                            "native input hash")
             else:
                 require(not report_path.exists(), "unbound report")
-            truth = oracle(args.plan, name, cache) if spec["kind"] == "exact" else None
-            require(validate(spec, row, report, truth) == row["status"], "classification")
+            model = oracle(args.plan, name, cache) if spec["kind"] != "reject" else None
+            require(validate(spec, row, report, model, args.plan) == row["status"], "classification")
             if spec["kind"] == "exact":
                 reports[name, spec["role"], spec["transport"], tuple(spec["modes"]), spec["digest"]] = report
-        except (ValueError, KeyError, OSError, ResourceLimitError) as error:
+        except (ValueError, KeyError, OSError, DStarError, TypeError) as error:
             errors[key] = str(error)
     groups = {}
     for key, report in reports.items():

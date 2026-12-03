@@ -67,3 +67,7 @@ bash scripts/reproduce_e2_final_qualification.sh package "$E" NEW_EXTRACT
 ```
 
 Minimal recomputes archive bindings, exact scope, summary and controls. Focused and full launch new native and M0 checks. Interfaces replays the approved fixture workflow with the verified original handoff. Build compiles from the pinned production inputs. Package extracts and executes the archived candidate. Historical seals are verified read-only. No freeze, default change, shared-contract change or official measurement is authorized.
+
+## RF65-R1 evidence integrity
+
+R1 resolves the two independent-review findings in the qualification checker. It independently verifies each successful record's step identity and codec cardinalities, and checks the expected resource reports against the precise lifecycle, prior committed graph/codec and complete unattempted suffix. The five formerly accepted invalid reports are rejected with the intended semantic errors. The original FULL summary is byte-identical, and fresh focused replay and a novel-label abort witness pass. Release binaries and the package are unchanged. See the [R1 closure](e2_final_qualification_r1_closure.md) for the witness results, limits and reproduction commands.
