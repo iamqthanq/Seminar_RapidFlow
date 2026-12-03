@@ -43,3 +43,7 @@ Legacy dispatch has complete coverage without allocating singletons. A genuine f
 Use frozen V2, feature off, triple-only and DM-B with full expansion. Start with tiny independent M0 and negative fixtures, then approved historical coverage and controlled query families. Real data starts with authorized capped prefixes. NetFlow search throughput remains unmeasured.
 
 Hold input identity/order, k, updates, effective resources, build, purpose and complete output constant. Record anchor and DFS/candidate work, probes, automorphism states, orbit count, witness expansions, output bytes, outer wall and peak RSS. Separate prep, maintenance, search, expansion and delivery where instrumented. Use PROFILE_OFF for primary runs. Include asymmetric, short-stream, hub, no-match and output-heavy cases. Keep all censoring and committed/delivered prefix statuses. Compare direct speedup only on completed equivalent work; document differences in work units. Choose strata, repeats and acceptance criteria before future measurement under RF46.
+
+## RF65 standalone qualification
+
+C1 DM-B Legacy is the proposed standalone freeze configuration, pending independent review and manager approval. The RF65 report records the clean build, full ordered tuple verification, JSON/raw/managed intake, IF-3 and existing IF-4/IF-5 fixture workflow. The next external gate remains real E1/E2 qualification with trusted case and execution pins, IF-2 namespace, common resource enforcement and target-environment verification. The RF63 decisions on optional optimizations remain in force.
