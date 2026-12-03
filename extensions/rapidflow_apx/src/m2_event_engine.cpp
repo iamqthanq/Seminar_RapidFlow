@@ -200,6 +200,71 @@ int OrderCScratch::select(const ApxQueryPlan& query, const ApxAuthoritativeGraph
     return best;
 }
 
+int OrderCScratch::select_hybrid(const ApxQueryPlan& query, const ApxAuthoritativeGraph& snapshot,
+                                 const std::vector<uint32_t>& mapping,
+                                 const std::vector<EdgeCommitment>& status, const uint32_t* rank,
+                                 FrontierDiagnostics& diagnostics) {
+    const auto edge_count = query.get_edges_count();
+    if (mapping.size() != size || query.get_vertices_count() != size || status.size() != edge_count) {
+        throw InvariantViolationException("ORDER-H selector dimensions");
+    }
+    ++work.calls;
+    constexpr auto unknown_degree = std::numeric_limits<uint32_t>::max();
+    int best = -1;
+    uint32_t best_degree = unknown_degree;
+    const auto score = [&](uint32_t id, uint32_t endpoint) {
+        auto& value = degree[endpoint];
+        if (value == unknown_degree) {
+            work.charge();
+            ++work.reads;
+            value = snapshot.get_effective_degree_count_only(mapping[endpoint], &work);
+        } else {
+            ++work.reuses;
+        }
+        if (best >= 0) {
+            work.charge();
+            ++work.comparisons;
+        }
+        if (best < 0 || value < best_degree) {
+            best = static_cast<int>(id);
+            best_degree = value;
+        }
+    };
+    std::array<std::pair<uint32_t, uint32_t>, 2> first;
+    size_t count = 0;
+    for (uint32_t i = 0; i < edge_count; ++i) {
+        work.charge();
+        ++work.probes;
+        const auto id = rank[i];
+        if (id >= edge_count) throw InvariantViolationException("ORDER-H rank edge ID");
+        if (status[id] != EdgeCommitment::UNKNOWN) continue;
+        const auto& edge = query.get_edge(id);
+        const bool u_mapped = mapping[edge.u] != ApxM2EventEngine::UNASSIGNED;
+        if (u_mapped == (mapping[edge.v] != ApxM2EventEngine::UNASSIGNED)) continue;
+        const auto endpoint = u_mapped ? edge.u : edge.v;
+        ++work.eligible;
+        if (count < first.size()) {
+            first[count++] = {id, endpoint};
+            continue;
+        }
+        if (count++ == first.size()) {
+            work.charge(size);
+            work.cleared += size;
+            std::fill_n(degree.get(), size, unknown_degree);
+            for (const auto& [earlier_id, earlier_endpoint] : first) score(earlier_id, earlier_endpoint);
+        }
+        score(id, endpoint);
+    }
+    if (count == 0) throw InvariantViolationException("M2 invariant violation: empty ORDER-H frontier");
+    if (count <= first.size()) {
+        if (count == 1) ++work.singletons;
+        ++diagnostics.hybrid_static_choices;
+        return static_cast<int>(first[0].first);
+    }
+    ++diagnostics.hybrid_degree_choices;
+    return best;
+}
+
 int ApxM2EventEngine::find_frontier_edge(
     const std::vector<uint32_t>& mapping,
     const std::vector<EdgeCommitment>& status,
@@ -722,7 +787,9 @@ void ApxM2EventEngine::dfs_m2(
 
     // Frontier: query edges with UNKNOWN status across cut
     int best_frontier_edge = -1;
-    if (order_c) {
+    if (order_c && rank) {
+        best_frontier_edge = order_c->select_hybrid(query_plan, snapshot, mapping, status, rank, *diagnostics);
+    } else if (order_c) {
         best_frontier_edge = order_c->select(query_plan, snapshot, mapping, status);
     } else if (!rank) {
         best_frontier_edge = find_frontier_edge(mapping, status, missing_count, assigned_count, query_plan);

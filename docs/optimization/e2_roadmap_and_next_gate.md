@@ -47,3 +47,7 @@ Hold input identity/order, k, updates, effective resources, build, purpose and c
 ## RF65 standalone qualification
 
 C1 DM-B Legacy is the proposed standalone freeze configuration, pending independent review and manager approval. The RF65 report records the clean build, full ordered tuple verification, JSON/raw/managed intake, IF-3 and existing IF-4/IF-5 fixture workflow. The next external gate remains real E1/E2 qualification with trusted case and execution pins, IF-2 namespace, common resource enforcement and target-environment verification. The RF63 decisions on optional optimizations remain in force.
+
+## RF67 configuration research
+
+RF65/R1 accepted the C1 standalone qualification. RF67 separately compares the full research matrix and trials the preregistered H3 selector as opt-in ORDER-H after its offline gate. The [deep evaluation report](e2_deep_evaluation_report.md) tracks research scope and results. C1 remains the previously qualified reference. Official comparison still requires the real pair and manager authorization.
