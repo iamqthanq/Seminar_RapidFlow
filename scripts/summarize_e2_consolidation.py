@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 from statistics import median
 
-from e2_consolidation import ARMS, load_plan
+from e2_consolidation import ARMS, load_plan, verify_campaign
 from verify_native_graph_input import save
 
 COUNTERS = ("anchors_started", "dfs_states", "candidate_evaluations", "candidate_extensions",
@@ -20,10 +20,11 @@ def main():
     for key in ("plan", "campaign", "observer", "output"):
         parser.add_argument(key, type=Path)
     args = parser.parse_args()
-    args.output.mkdir()
     p = load_plan(args.plan)
+    table, _ = verify_campaign(p, args.campaign, scope="full")
+    args.output.mkdir()
     cases = {r["case"]: r for r in p["cases"]}
-    rows = list(map(json.loads, (args.campaign / "attempts.jsonl").read_text().splitlines()))
+    rows = table.values()
     common = defaultdict(list)
     profiles = {}
     for row in rows:

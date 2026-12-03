@@ -9,31 +9,21 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from e2_consolidation import (
-    ARMS, attempt_key, check_inventory, checked_output, effective, load_plan, run, state_rows,
+    ARMS, add_scope_arguments, analyze, check_inventory, checked_output, effective,
+    load_plan, planned_attempts, read_ledger, run, state_rows, verify_campaign,
 )
 from verify_native_graph_input import save, sha
 from dstar_oracle import ResourceLimitError
 
 
-def audit(plan, campaign):
-    planned = json.loads((campaign / "inventory.json").read_text())
-    rows = list(map(json.loads, (campaign / "attempts.jsonl").read_text().splitlines()))
-    table = check_inventory(planned, rows, check_files=True)
+def audit(plan, campaign, scope="full", cases=None):
+    table, destinations = verify_campaign(plan, campaign, scope, cases)
     items = {item["case"]: item for item in plan["cases"]}
     for role, (path, digest) in plan["binaries"].items():
         if sha(Path(path)) != digest:
             raise ValueError(f"archive binary: {role}")
-    provenance = campaign / "sources.json"
-    destinations = {}
-    if provenance.exists():
-        for source in json.loads(provenance.read_text()):
-            root = Path(source["root"])
-            specs = json.loads((root / "inventory.json").read_text())
-            for pos in source["indices"]:
-                destinations[attempt_key(specs[pos])] = root / f"{pos:04d}" / "report.json"
-    for pos, spec in enumerate(planned):
-        row = table[attempt_key(spec)]
-        item = items[spec["case"]]
+    for key, row in table.items():
+        item = items[row["case"]]
         path = Path(item["path"])
         if sha(path) != row["input_sha256"]:
             raise ValueError("input file hash")
@@ -43,8 +33,7 @@ def audit(plan, campaign):
             continue
         binary = plan["binaries"]["frozen" if row["arm"] == "B0" else "current"][0]
         purpose = {"check": "correctness", "common": "performance", "profile-if3": "diagnostic"}[row["track"]]
-        expected_report = str(destinations[attempt_key(spec)] if provenance.exists()
-                              else campaign / f"{pos:04d}" / "report.json")
+        expected_report = str(destinations[key])
         cmd = [binary, "--engine", "m2", "--workload", str(path),
                "--resource-policy", "full", "--execution-purpose", purpose, "--output", expected_report]
         if row["arm"] != "B0":
@@ -68,6 +57,91 @@ def audit(plan, campaign):
                 if row[field] != report.get(field, {} if field in ("macro_timing", "profiling") else None):
                     raise ValueError(f"unbound report field: {field}")
     return table
+
+
+def scope_controls(plan, plan_path, campaign, table):
+    campaign = campaign.resolve()
+    provenance = campaign / "sources.json"
+    sources = (json.loads(provenance.read_text()) if provenance.exists() else
+               [dict(root=str(campaign), indices=list(range(len(table))))])
+    indexed = []
+    for source in sources:
+        root = Path(source["root"])
+        inventory = json.loads((root / "inventory.json").read_text())
+        indexed.append((str(root), [(pos, inventory[pos]["case"]) for pos in source["indices"]]))
+    all_cases = {item["case"] for item in plan["cases"]}
+    omitted = "irrelevant-no-match"
+    focused = ["diamond-short", "diamond-approximate"]
+    results = []
+
+    with TemporaryDirectory(prefix="rf63-scope-control-") as tmp:
+        tmp = Path(tmp)
+
+        def view(name, inventory_cases, ledger_cases, include_sources=True):
+            folder = tmp / name
+            folder.mkdir()
+            save(folder / "inventory.json",
+                 [spec for spec in plan["attempts"] if spec["case"] in inventory_cases])
+            rows = [row for row in table.values() if row["case"] in ledger_cases]
+            (folder / "attempts.jsonl").write_text("".join(json.dumps(row) + "\n" for row in rows))
+            if include_sources:
+                save(folder / "sources.json", [
+                    dict(root=root, indices=[pos for pos, case in indices if case in ledger_cases])
+                    for root, indices in indexed
+                ])
+            return folder
+
+        def check(name, folder, scope, cases, reason=None):
+            observed = {}
+            for label, invoke in (
+                ("audit", lambda: len(audit(plan, folder, scope, cases))),
+                ("analyze", lambda: analyze(plan_path, folder, scope, cases, tmp / "summary.json")),
+            ):
+                try:
+                    result = invoke()
+                except ValueError as error:
+                    if reason is None or reason not in str(error):
+                        raise
+                    observed[label] = str(error)
+                else:
+                    if reason is not None:
+                        raise ValueError(f"control missed: {name} ({label})")
+                    expected = len(planned_attempts(plan, scope, cases)) if label == "audit" else 0
+                    if result != expected:
+                        raise ValueError(f"positive control failed: {name} ({label})")
+                    observed[label] = result
+            results.append(dict(control=name, scope=scope.upper(), cases=cases,
+                                rows=len(read_ledger(folder)),
+                                status="DETECTED" if reason else "PASS", observed=observed))
+
+        subset = all_cases - {omitted}
+        mismatch = "execution inventory differs from sealed plan"
+        check("coupled-workload-omission", view("coupled", subset, subset), "full", None, mismatch)
+        check("workload-omission-without-provenance", view("direct", subset, subset, False),
+              "full", None, mismatch)
+        check("897-of-936-ledger-only", view("ledger", all_cases, subset),
+              "full", None, "missing planned keys")
+        one = view("one", focused[:1], focused[:1])
+        two = view("two", focused, focused)
+        check("focused-missing-case", one, "focused", focused, mismatch)
+        check("focused-extra-case", two, "focused", focused[:1], mismatch)
+        check("focused-empty-selection", one, "focused", [], "nonempty case list")
+        check("focused-duplicate-selection", one, "focused", focused[:1] * 2, "duplicate focused case")
+        check("focused-unknown-selection", one, "focused", ["not-in-sealed-plan"], "unknown focused case")
+        for action in ("missing", "duplicate"):
+            folder = view(f"{action}-source", focused, focused)
+            path = folder / "sources.json"
+            mapping = json.loads(path.read_text())
+            indices = next(source["indices"] for source in mapping if source["indices"])
+            index = indices.pop()
+            if action == "duplicate":
+                indices.extend([index, index])
+            save(path, mapping)
+            check(f"provenance-{action}-key", folder, "focused", focused,
+                  f"{action} provenance attempt")
+        check("valid-explicit-focused-inventory", two, "focused", focused)
+        check("valid-full-sealed-inventory", campaign, "full", None)
+    return results
 
 
 def negative_controls(plan, plan_path, table):
@@ -133,7 +207,7 @@ def negative_controls(plan, plan_path, table):
         with TemporaryDirectory(prefix="rf63-oracle-control-") as tmp:
             dest = Path(tmp) / "blocked"
             with patch("e2_consolidation.state_rows", side_effect=error):
-                rc = run(argparse.Namespace(plan=plan_path, output=dest, cases=[case]))
+                rc = run(argparse.Namespace(plan=plan_path, output=dest, scope="focused", cases=[case]))
             results = [json.loads(line) for line in (dest / "attempts.jsonl").read_text().splitlines()]
             if (rc != 1 or results[0]["status"] != "ORACLE_BLOCKED"
                     or any(row["status"] != "UNATTEMPTED" for row in results[1:])
@@ -152,11 +226,17 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for field in ("plan", "campaign", "output"):
         parser.add_argument(field, type=Path)
+    add_scope_arguments(parser)
     args = parser.parse_args()
     plan = load_plan(args.plan)
-    table = audit(plan, args.campaign.resolve())
-    save(args.output, dict(attempts=len(table), statuses=dict(Counter(r["status"] for r in table.values())),
-                           controls=negative_controls(plan, args.plan, table)))
+    table = audit(plan, args.campaign.resolve(), args.scope, args.cases)
+    controls = []
+    if args.scope == "full":
+        controls.extend(negative_controls(plan, args.plan, table))
+        controls.extend(scope_controls(plan, args.plan, args.campaign, table))
+    save(args.output, dict(scope=args.scope.upper(), workloads=len({row["case"] for row in table.values()}),
+                           attempts=len(table), statuses=dict(Counter(r["status"] for r in table.values())),
+                           controls=controls))
 
 
 if __name__ == "__main__":

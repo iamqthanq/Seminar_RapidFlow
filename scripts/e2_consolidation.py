@@ -293,28 +293,50 @@ def launch(spec, item, binary, folder, limits):
     return row, report
 
 
+def planned_attempts(plan, scope="full", cases=None):
+    """The caller declares scope; the sealed plan alone supplies expected keys."""
+    known = {item["case"] for item in plan["cases"]}
+    if scope == "full":
+        if cases is not None:
+            raise ValueError("full scope does not accept a case list")
+        return plan["attempts"]
+    if scope != "focused":
+        raise ValueError(f"unknown execution scope: {scope}")
+    if not cases:
+        raise ValueError("focused scope requires a nonempty case list")
+    if len(cases) != len(set(cases)):
+        raise ValueError("duplicate focused case")
+    if unknown := set(cases) - known:
+        raise ValueError(f"unknown focused case: {sorted(unknown)}")
+    return [row for row in plan["attempts"] if row["case"] in cases]
+
+
+def add_scope_arguments(parser):
+    parser.add_argument("--scope", choices=("full", "focused"), default="full")
+    parser.add_argument("--cases", nargs="+")
+
+
 def run(args):
     p = load_plan(args.plan)
-    args.output.mkdir()
+    plans = planned_attempts(p, args.scope, args.cases)
+    campaign = args.output.resolve()
+    campaign.mkdir()
     limits = p["limits"]
-    selected = set(args.cases) if args.cases else {item["case"] for item in p["cases"]}
-    if not selected <= {item["case"] for item in p["cases"]}:
-        raise ValueError("unknown focused input")
+    selected = {row["case"] for row in plans}
     cases = {i["case"]: i for i in p["cases"] if i["case"] in selected}
     binaries = {role: Path(pair[0]) for role, pair in p["binaries"].items()}
     for role, binary in binaries.items():
         if sha(binary) != p["binaries"][role][1]:
             raise ValueError("binary pin")
     start, size = time.monotonic(), 0
-    plans = [s for s in p["attempts"] if s["case"] in cases]
-    save(args.output / "inventory.json", plans)
+    save(campaign / "inventory.json", plans)
     work_cache, refs, signatures, blocked = {}, {}, {}, {}
-    with (args.output / "attempts.jsonl").open("w") as ledger:
+    with (campaign / "attempts.jsonl").open("w") as ledger:
         for pos, spec in enumerate(plans):
             case = spec["case"]
             arm = spec["arm"]
             item = cases[case]
-            folder = args.output / f"{pos:04d}"
+            folder = campaign / f"{pos:04d}"
             folder.mkdir()
             row = dict(spec, status="UNATTEMPTED", exit=None)
             try:
@@ -373,7 +395,7 @@ def run(args):
             ledger.flush()
             if pos % 39 == 38:
                 print(pos + 1, case, row["status"], flush=True)
-    return analyze(args.plan, args.output)
+    return analyze(args.plan, campaign, args.scope, args.cases)
 
 
 def check_inventory(expected, actual, check_files=False):
@@ -412,24 +434,58 @@ def distribution(values):
                 mad=median(abs(x - center) for x in values))
 
 
-def analyze(plan_path, folder):
-    p = load_plan(plan_path)
-    rows = [json.loads(line) for line in (folder / "attempts.jsonl").read_text().splitlines()]
-    expected = json.loads((folder / "inventory.json").read_text())
-    selected = {s["case"] for s in expected}
-    if expected != [s for s in p["attempts"] if s["case"] in selected]:
-        raise ValueError("execution inventory differs from sealed plan")
-    table = check_inventory(expected, rows, check_files=True)
+def read_ledger(folder):
+    return [json.loads(line) for line in (folder / "attempts.jsonl").read_text().splitlines()]
+
+
+def verify_campaign(plan, folder, scope="full", cases=None):
+    """Verify exact scoped coverage, including each source index and report path."""
+    expected = planned_attempts(plan, scope, cases)
+    folder = folder.resolve()
+    inventory = json.loads((folder / "inventory.json").read_text())
+    if inventory != expected:
+        raise ValueError(f"execution inventory differs from sealed plan ({scope} scope)")
+    table = check_inventory(expected, read_ledger(folder), check_files=True)
+    specs = {attempt_key(spec): spec for spec in expected}
     provenance = folder / "sources.json"
+    destinations = {}
     if provenance.exists():
-        sources = json.loads(provenance.read_text())
-        reports = {str(Path(item["root"]) / f"{index:04d}" / "report.json")
-                   for item in sources for index in item["indices"]
-                   if (Path(item["root"]) / f"{index:04d}" / "report.json").is_file()}
+        for source in json.loads(provenance.read_text()):
+            root = Path(source["root"]).resolve()
+            source_specs = json.loads((root / "inventory.json").read_text())
+            source_rows = read_ledger(root)
+            for pos in source["indices"]:
+                if type(pos) is not int or not 0 <= pos < min(len(source_specs), len(source_rows)):
+                    raise ValueError("invalid provenance index")
+                spec = source_specs[pos]
+                key = attempt_key(spec)
+                if key in destinations:
+                    raise ValueError(f"duplicate provenance attempt: {key}")
+                if key not in specs or specs[key] != spec:
+                    raise ValueError(f"unexpected provenance attempt: {key}")
+                if source_rows[pos] != table[key]:
+                    raise ValueError(f"provenance ledger binding: {key}")
+                destinations[key] = root / f"{pos:04d}" / "report.json"
+        if destinations.keys() != specs.keys():
+            raise ValueError(f"missing provenance attempts: {sorted(specs.keys() - destinations.keys())[:2]}")
+        reports = {path for path in destinations.values() if path.is_file()}
     else:
-        reports = {str(f) for f in folder.glob("*/report.json")}
-    if reports != {r["report"] for r in rows if r.get("report_sha256")}:
+        destinations = {attempt_key(spec): folder / f"{pos:04d}" / "report.json"
+                        for pos, spec in enumerate(expected)}
+        reports = set(folder.glob("*/report.json"))
+    for key, row in table.items():
+        if "report" in row and Path(row["report"]) != destinations[key]:
+            raise ValueError(f"unbound report path: {key}")
+    if reports != {Path(row["report"]) for row in table.values() if row.get("report_sha256")}:
         raise ValueError("unexpected report")
+    return table, destinations
+
+
+def analyze(plan_path, folder, scope="full", cases=None, summary_output=None):
+    p = load_plan(plan_path)
+    table, _ = verify_campaign(p, folder, scope, cases)
+    rows = table.values()
+    selected = {spec["case"] for spec in planned_attempts(p, scope, cases)}
     pairs = []
     for name in sorted(selected):
         for pair in PAIRS:
@@ -460,7 +516,7 @@ def analyze(plan_path, folder):
             result["decision"] = decision
             pairs.append(result)
     counts = dict(Counter(r["status"] for r in rows))
-    save(folder / "summary.json", dict(statuses=counts, comparisons=pairs,
+    save(summary_output or folder / "summary.json", dict(statuses=counts, comparisons=pairs,
                                       decisions=dict(Counter(r["decision"] for r in pairs))))
     print(counts, flush=True)
     return int(any(r["status"] in ("FAIL", "ORACLE_BLOCKED", "UNATTEMPTED") for r in rows))
@@ -488,11 +544,12 @@ def combine(plan_path, prefix, suffix, output):
                 selected.append(row)
         sources.append(dict(root=str(root), indices=indices))
         combined.extend(selected)
-    check_inventory(p["attempts"], combined, check_files=True)
-    save(output / "inventory.json", p["attempts"])
+    expected = planned_attempts(p, "full")
+    check_inventory(expected, combined, check_files=True)
+    save(output / "inventory.json", expected)
     save(output / "sources.json", sources)
     (output / "attempts.jsonl").write_text("".join(json.dumps(r) + "\n" for r in combined))
-    return analyze(plan_path, output)
+    return analyze(plan_path, output, scope="full")
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
@@ -504,8 +561,9 @@ def main():
         a = sp.add_parser(key)
         a.add_argument("plan", type=Path)
         a.add_argument("output", type=Path)
-        if key == "run":
-            a.add_argument("--cases", nargs="+")
+        add_scope_arguments(a)
+        if key == "analyze":
+            a.add_argument("--summary-output", type=Path)
     a = sp.add_parser("combine")
     for key in ("plan", "prefix", "suffix", "output"):
         a.add_argument(key, type=Path)
@@ -516,7 +574,7 @@ def main():
         return plan(args)
     if args.op == "run":
         return run(args)
-    return analyze(args.plan, args.output)
+    return analyze(args.plan, args.output, args.scope, args.cases, args.summary_output)
 
 
 if __name__ == "__main__":
