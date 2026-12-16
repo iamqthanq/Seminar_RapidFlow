@@ -1,0 +1,337 @@
+{
+  "runner_mode": "CANONICAL_FULL_RUN",
+  "overall_status": "P3_ENGINES_VERIFIED",
+  "timestamp_utc": "2026-11-24T08:52:07.409428+00:00",
+  "manifest_path": "configs/rapidflow_apx_engines_cases.json",
+  "manifest_sha256": "6f224fbb477697af0c9f7d9f438c3e85b6cfd349dda99614bcc4f2f763d6c41d",
+  "binary_path": "tests/native/rapidflow_apx_engines/build/rapidflow_apx_native",
+  "binary_sha256": "251024643a457bb03df659a5c6e3e61cfc168645d1582696244746492119fbbc",
+  "selected_engine": "all",
+  "selected_stage": "all",
+  "selected_case": null,
+  "selected_nlf_mode": "none",
+  "provenance": {
+    "repo_commit": "dcba19e6e694fed19ae8cbce19dd4a39f3fdb56b",
+    "repo_clean": true,
+    "dirty_state": "CLEAN",
+    "upstream_commit": "2ea4f4c35bcee95940a5e6c17a74a2a111afc2c1",
+    "upstream_pristine": true
+  },
+  "system_resources": {
+    "mem_available_gib": 2.8809356689453125,
+    "free_disk_gib": 107.46284484863281,
+    "preflight_passed": true
+  },
+  "build_provenance": {
+    "clean_build": false,
+    "configure_command": [
+      "/home/iamqthanq/Desktop/Seminar_RapidFlow_D_INT04B/external/tools/cmake-3.28.3-linux-x86_64/bin/cmake",
+      ".."
+    ],
+    "configure_exit_code": 0,
+    "build_command": [
+      "make",
+      "-j2"
+    ],
+    "build_exit_code": 0,
+    "duration_ms": 78.1695839978056
+  },
+  "stages": {
+    "hand_cases": {
+      "status": "PASS",
+      "total_cases": 25,
+      "passed_cases": 25,
+      "cases": [
+        {
+          "case_id": "CASE_HAND_01",
+          "name": "diamond_distinct_labels",
+          "status": "PASS",
+          "diagnostic": "",
+          "m1_executed": true,
+          "m2_executed": true,
+          "duration_ms_m1": 5.967762001091614,
+          "duration_ms_m2": 5.8097760047530755
+        },
+        {
+          "case_id": "CASE_HAND_02",
+          "name": "diamond_k0_insert",
+          "status": "PASS",
+          "diagnostic": "",
+          "m1_executed": true,
+          "m2_executed": true,
+          "duration_ms_m1": 5.486552996444516,
+          "duration_ms_m2": 6.071105002774857
+        },
+        {
+          "case_id": "CASE_HAND_03",
+          "name": "diamond_k0_delete",
+          "status": "PASS",
+          "diagnostic": "",
+          "m1_executed": true,
+          "m2_executed": true,
+          "duration_ms_m1": 6.098507990827784,
+          "duration_ms_m2": 5.851306996191852
+        },
+        {
+          "case_id": "CASE_HAND_04",
+          "name": "k4_k1",
+          "status": "PASS",
+          "diagnostic": "",
+          "m1_executed": true,
+          "m2_executed": true,
+          "duration_ms_m1": 7.351438005571254,
+          "duration_ms_m2": 6.512323001516052
+        },
+        {
+          "case_id": "CASE_HAND_05",
+          "name": "k4_k2",
+          "status": "PASS",
+          "diagnostic": "",
+          "m1_executed": true,
+          "m2_executed": true,
+          "duration_ms_m1": 7.486736998544075,
+          "duration_ms_m2": 6.439924996811897
+        },
+        {
+          "case_id": "CASE_HAND_06_STEP1",
+          "name": "diamond_2step_delete_step1",
+          "status": "PASS",
+          "diagnostic": "",
+          "m1_executed": true,
+          "m2_executed": true,
+          "duration_ms_m1": 6.0424690018408,
+          "duration_ms_m2": 6.824312993558124
+        },
+        {
+          "case_id": "CASE_HAND_06_STEP2",
+          "name": "diamond_2step_delete_step2",
+          "status": "PASS",
+          "diagnostic": "",
+          "m1_executed": true,
+          "m2_executed": true,
+          "duration_ms_m1": 5.848738001077436,
+          "duration_ms_m2": 5.945259996224195
+        },
+        {
+          "case_id": "CASE_HAND_07",
+          "name": "no_matching_label",
+          "status": "PASS",
+          "diagnostic": "",
+          "m1_executed": true,
+          "m2_executed": true,
+          "duration_ms_m1": 6.184092999319546,
+          "duration_ms_m2": 5.936154004302807
+        },
+        {
+          "case_id": "CASE_HAND_08",
+          "name": "non_induced_extra_chords",
+          "status": "PASS",
+          "diagnostic": "",
+          "m1_executed": true,
+          "m2_executed": true,
+          "duration_ms_m1": 6.91603499581106,
+          "duration_ms_m2": 6.004916998790577
+        },
+        {
+          "case_id": "CASE_HAND_09",
+          "name": "edge_label_mismatch",
+          "status": "PASS",
+          "diagnostic": "",
+          "m1_executed": true,
+          "m2_executed": true,
+          "duration_ms_m1": 6.513636995805427,
+          "duration_ms_m2": 6.209930012119003
+        },
+        {
+          "case_id": "CASE_HAND_10",
+          "name": "vertex_label_mismatch",
+          "status": "PASS",
+          "diagnostic": "",
+          "m1_executed": true,
+          "m2_executed": true,
+          "duration_ms_m1": 7.44408299215138,
+          "duration_ms_m2": 6.408068002201617
+        },
+        {
+          "case_id": "CASE_HAND_11",
+          "name": "int_vs_str_labels",
+          "status": "PASS",
+          "diagnostic": "",
+          "m1_executed": true,
+          "m2_executed": true,
+          "duration_ms_m1": 6.7046749900327995,
+          "duration_ms_m2": 6.588546995772049
+        },
+        {
+          "case_id": "CASE_HAND_12",
+          "name": "sparse_negative_ids",
+          "status": "PASS",
+          "diagnostic": "",
+          "m1_executed": true,
+          "m2_executed": true,
+          "duration_ms_m1": 6.85129698831588,
+          "duration_ms_m2": 6.25803301227279
+        },
+        {
+          "case_id": "CASE_HAND_13",
+          "name": "canonical_tuple_order",
+          "status": "PASS",
+          "diagnostic": "",
+          "m1_executed": true,
+          "m2_executed": true,
+          "duration_ms_m1": 6.430495006497949,
+          "duration_ms_m2": 6.785414996556938
+        },
+        {
+          "case_id": "CASE_HAND_14",
+          "name": "uniform_k4_k0_automorphisms",
+          "status": "PASS",
+          "diagnostic": "",
+          "m1_executed": true,
+          "m2_executed": true,
+          "duration_ms_m1": 6.408702000044286,
+          "duration_ms_m2": 6.635622994508594
+        },
+        {
+          "case_id": "CASE_HAND_15",
+          "name": "c4_k1_deferred_witness",
+          "status": "PASS",
+          "diagnostic": "",
+          "m1_executed": true,
+          "m2_executed": true,
+          "duration_ms_m1": 6.240054004592821,
+          "duration_ms_m2": 7.906543993158266
+        },
+        {
+          "case_id": "CASE_HAND_16",
+          "name": "missing_commitment_violation",
+          "status": "PASS",
+          "diagnostic": "",
+          "m1_executed": true,
+          "m2_executed": true,
+          "duration_ms_m1": 6.664497996098362,
+          "duration_ms_m2": 7.220724000944756
+        },
+        {
+          "case_id": "CASE_HAND_17",
+          "name": "no_double_charging",
+          "status": "PASS",
+          "diagnostic": "",
+          "m1_executed": true,
+          "m2_executed": true,
+          "duration_ms_m1": 6.348111011902802,
+          "duration_ms_m2": 7.082757001626305
+        },
+        {
+          "case_id": "CASE_HAND_18",
+          "name": "rollback_isolation",
+          "status": "PASS",
+          "diagnostic": "",
+          "m1_executed": true,
+          "m2_executed": true,
+          "duration_ms_m1": 6.516872002976015,
+          "duration_ms_m2": 6.17792499542702
+        },
+        {
+          "case_id": "CASE_HAND_19",
+          "name": "reversed_endpoints",
+          "status": "PASS",
+          "diagnostic": "",
+          "m1_executed": true,
+          "m2_executed": true,
+          "duration_ms_m1": 6.622831002459861,
+          "duration_ms_m2": 6.419140001526102
+        },
+        {
+          "case_id": "CASE_HAND_20",
+          "name": "caller_mutation_isolation",
+          "status": "PASS",
+          "diagnostic": "",
+          "m1_executed": true,
+          "m2_executed": true,
+          "duration_ms_m1": 6.852328995591961,
+          "duration_ms_m2": 6.650369003182277
+        },
+        {
+          "case_id": "CASE_HAND_21",
+          "name": "invalid_k_domain",
+          "status": "PASS",
+          "diagnostic": "",
+          "m1_executed": true,
+          "m2_executed": true,
+          "duration_ms_m1": 5.5952389957383275,
+          "duration_ms_m2": 6.968201007111929
+        },
+        {
+          "case_id": "CASE_HAND_22",
+          "name": "invalid_update_rollback",
+          "status": "PASS",
+          "diagnostic": "",
+          "m1_executed": true,
+          "m2_executed": true,
+          "duration_ms_m1": 5.907020997256041,
+          "duration_ms_m2": 5.810578993987292
+        },
+        {
+          "case_id": "CASE_HAND_23",
+          "name": "query_size_5_k5_minus_edge",
+          "status": "PASS",
+          "diagnostic": "",
+          "m1_executed": true,
+          "m2_executed": true,
+          "duration_ms_m1": 8.682016996317543,
+          "duration_ms_m2": 6.528984013129957
+        },
+        {
+          "case_id": "CASE_HAND_24_Q6",
+          "name": "c6_cycle_size_6",
+          "status": "PASS",
+          "diagnostic": "",
+          "m1_executed": true,
+          "m2_executed": true,
+          "duration_ms_m1": 5.8781669940799475,
+          "duration_ms_m2": 5.852928006788716
+        }
+      ]
+    },
+    "corpus_840": {
+      "total_cases": 840,
+      "selected_cases": 840,
+      "total_truth_events": 8002,
+      "cases_with_events": 330,
+      "cases_with_events_k_ge_1": 239,
+      "m1_executed": true,
+      "m2_executed": true,
+      "m1_agreed": 840,
+      "m2_agreed": 840,
+      "m1_zero_duplicates": 840,
+      "m2_zero_duplicates": 840,
+      "status": "PASS",
+      "error": null,
+      "duration_seconds": 18.536017449994688
+    },
+    "stream_56_matrix": {
+      "total_configurations": 56,
+      "selected_configurations": 56,
+      "total_updates": 672,
+      "selected_updates": 672,
+      "m1_executed": true,
+      "m2_executed": true,
+      "agreed_steps_m1": 672,
+      "agreed_steps_m2": 672,
+      "reconstruction_agreed_steps_m1": 672,
+      "reconstruction_agreed_steps_m2": 672,
+      "graph_state_agreed_steps_m1": 672,
+      "graph_state_agreed_steps_m2": 672,
+      "codec_state_agreed_steps_m1": 672,
+      "codec_state_agreed_steps_m2": 672,
+      "counters_agreed_steps_m1": 672,
+      "counters_agreed_steps_m2": 672,
+      "total_entered_events": 3024,
+      "total_exited_events": 1780,
+      "status": "PASS",
+      "error": null,
+      "duration_seconds": 3.641638436994981
+    }
+  }
+}

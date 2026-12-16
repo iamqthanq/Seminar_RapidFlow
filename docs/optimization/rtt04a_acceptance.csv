@@ -1,0 +1,36 @@
+gate,expected,actual,status,evidence,scope,limitation
+A-G01,Exact source and authorization,Exact integration and accepted RF56 tree verified,PASS,identity/,GIT,Stage A authorization only
+A-G02,Verify and read RTT-03 evidence,146348 candidate and 477 reviewer entries verified,PASS,identity/prior-manifests.log,HISTORICAL_NATIVE_EVIDENCE,Historical outcomes kept separate
+A-G03,Audit existing degree and graph access,Current getter and its call sites identified,PASS,rtt04_design.md,SOURCE_INSPECTION,Work estimates from source
+A-G04,Separate physical and effective states,CSR overlay tombstone pending-delete precedence proved,PASS,rtt04_design.md,MATHEMATICAL_PROOF,Stable observable state
+A-G05,Effective relation and degree correct,Per-vertex equality and total degree verified,PASS,final/lifecycle.jsonl,OFFLINE_PROTOTYPE,Modeled storage
+A-G06,Independent adjacency and degree oracle,Map-based logical relation verified each phase,PASS,final/lifecycle.jsonl,OFFLINE_PROTOTYPE,No native allocator faults
+A-G07,Distinct degree strategies,A0 A1 A2 experimentally compared; A3 A4 analytically deferred,PASS,final/ablation.json,OFFLINE_PROTOTYPE,No persistent model cost asserted
+A-G08,Separate total and label-compatible degree,W05 ranks total degree 3 before 5 despite compatible 3 versus 2,PASS,final/witnesses.json,OFFLINE_PROTOTYPE,No label-compatible index
+A-G09,INSERT reads after,Tentative degrees match oracle; before changes score in W09,PASS,final/lifecycle.jsonl; final/witnesses.json,OFFLINE_PROTOTYPE,Search callback model
+A-G10,DELETE reads before,Before degrees match oracle; prospective changes score in W08,PASS,final/lifecycle.jsonl; final/witnesses.json,OFFLINE_PROTOTYPE,Search callback model
+A-G11,Reinsertion overlap,Base-overlay-tombstone coexistence and new typed label witnessed,PASS,final/lifecycle.jsonl,OFFLINE_PROTOTYPE,DG08–DG11
+A-G12,Rejected and failed mutation preserves state,Invalid and partial insertion phases unchanged,PASS,final/lifecycle.jsonl,OFFLINE_PROTOTYPE,Simulated failure branch
+A-G13,Abort and retry,Exact tentative and restored state checked,PASS,final/lifecycle.jsonl,OFFLINE_PROTOTYPE,Native retry is future
+A-G14,Commit delivery boundary,Failed delivery retains committed relation,PASS,final/lifecycle.jsonl,OFFLINE_PROTOTYPE,DG25 control is a phase model
+A-G15,Checkpoint reset and lifetime,Checkpoint with overlay and tombstone restored; reset model checked,PASS,final/lifecycle.jsonl; rtt04_design.md,OFFLINE_PROTOTYPE,No persistent degree
+A-G16,Eligible selection,Independent incidence oracle and three invalid eligibility controls,PASS,final/selector.jsonl; final/mutations.jsonl,OFFLINE_PROTOTYPE,No native selector
+A-G17,Correct endpoint and deterministic score,Wrong endpoint and rank score controls rejected,PASS,final/witnesses.json; final/mutations.jsonl,OFFLINE_PROTOTYPE,Tie uses canonical original edge ID
+A-G18,Soundness and completeness,Strict boundary and nonempty-cut argument documented,PASS,rtt04_design.md,MATHEMATICAL_PROOF,Uncensored admitted execution
+A-G19,Nonduplication and termination,Unique anchor fiber and decreasing commitments proved,PASS,rtt04_design.md,MATHEMATICAL_PROOF,Existing candidate uniqueness premise
+A-G20,Deferral shared missing budget,W11 records emitted tuple after MISSING and N30 fails,PASS,final/witnesses.json; final/mutations.jsonl,OFFLINE_PROTOTYPE,Unchanged incident commitments
+A-G21,DM-B and legacy fallback,W15 exact inverse expansion; W16 all anchor launches,PASS,final/witnesses.json; final/results.jsonl,OFFLINE_PROTOTYPE,Simulates unavailable orbit
+A-G22,Full ordered M0 tuple parity,4900 mode steps and 130860 emissions independently reaudited,PASS,final/results.jsonl; reaudit-final.stdout,OFFLINE_PROTOTYPE,One expected domain rejection separate
+A-G23,Independent lifecycle oracle parity,599 observations and 5157 vertex comparisons,PASS,final/lifecycle.jsonl; final/summary.json,OFFLINE_PROTOTYPE,DG21 inapplicable
+A-G24,Independent selector oracle parity,184305 unique state choices reaudited,PASS,final/selector.jsonl; reaudit-final.stdout,OFFLINE_PROTOTYPE,Requested ORDER-C arms
+A-G25,Mutation sensitivity,33 detected IDs and two equivalent requirements; historical and fresh failures retained,PASS,final/mutations.jsonl,OFFLINE_PROTOTYPE,N20 inapplicable and N35 native reporting future
+A-G26,Independent ablation,Separate anchor/frontier matrix and matching A0 A1 A2 exact score,PASS,final/ablation.json; compare_stage3.stdout,OFFLINE_PROTOTYPE,No weighting across counters
+A-G27,Adverse cases retained,RF56 K3-3 and RF58 C5 dual outcomes preserved,PASS,final/witnesses.json; rtt04_offline_evaluation.md,OFFLINE_PROTOTYPE,RF56 state counts are historical comparator
+A-G28,Complexity and cost,Degree storage and break-even quantified and scoped,PASS,rtt04_design.md,DESIGN,RSS and time benefit require native study
+A-G29,Caps and fallback,Bounded memo saturation tested; pre-execution cap/alloc contract specified,PASS,final/lifecycle.jsonl; rtt04b_implementation_plan.md,DESIGN,Native allocation and report tests pending B
+A-G30,Feature-off preservation,No tracked production changes; B design retains existing paths,PASS,identity/changed-paths.txt; rtt04b_implementation_plan.md,DESIGN,B native byte parity future
+A-G31,Interface and resource obligations,Preserve IF3 and reject ORDER-C under existing IF4; retain versioned accounting,PASS,rtt04b_implementation_plan.md,DESIGN,Bounded diagnostics only
+A-G32,Precise RTT-04B proposal,Source scope pseudocode tests and preregistration defined,PASS,rtt04b_implementation_plan.md,DESIGN,Requires separate approval
+A-G33,Preserve protected files and frozen artifacts,Compared baseline tree entries and pinned artifact hashes,PASS,identity/local-precommit.log; identity/protected-tree.txt,GIT,Production tree unchanged
+A-G34,Seal and verify new manifest,Checksum check is recorded in the companion receipt,PASS,SHA256SUMS; companion receipt,WORKFLOW,Seal excludes its own checksum file
+A-G35,Repository workflow,One feature branch with protected refs verified; publication result in companion receipt,PASS,identity/protected-refs-before; companion receipt,WORKFLOW,Draft PR handoff assigned to ChatGPT by Issue #58

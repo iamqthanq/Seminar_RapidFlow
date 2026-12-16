@@ -1,0 +1,97 @@
+Gate,Expected,Actual,Status,Evidence,Scope,Limitation
+A01,Exact integration and issue,"Issue #67 OPEN, base 95da0cf and tree 721a1ce verified",PASS,issue67.json; governance.txt,identity,Verified at preflight
+A02,Isolated approved branch,Verified by cited receipt,PASS,governance.txt; worktree receipts,identity,Recorded research scope
+A03,Accepted evidence and digests,Five supplied archives and accepted RF58-A seal verified,PASS,input-seals.txt,identity,Inherited scope only
+A04,RF65 C1 and Bare V2 identities,Verified by cited receipt,PASS,artifacts.txt,identity,Recorded research scope
+A05,Exact upstream source,Verified by cited receipt,PASS,governance.txt,identity,Recorded research scope
+A06,Preregister protocol before results,Verified by cited receipt,PASS,protocol.sha256,identity,Recorded research scope
+A07,Seal workloads and initial scope,Verified by cited receipt,PASS,plan.sha256; initial-schedule.sha256,identity,Recorded research scope
+A08,Finite host and resource envelope,Verified by cited receipt,PASS,host.txt; plan.json,identity,Recorded research scope
+B01,Define independent Hybrid objectives,Verified by cited receipt,PASS,e2_hybrid_frontier_design.md,offline model,Recorded research scope
+B02,Eligible crossing rules,Verified by cited receipt,PASS,e2_hybrid_frontier_correctness.md,offline model,Recorded research scope
+B03,Preserve PRESENT and MISSING,Verified by cited receipt,PASS,e2_hybrid_frontier_correctness.md,offline model,Recorded research scope
+B04,Independent full descendant replay,4564 full traversal replays,PASS,hybrid/rows.json,offline model,Bounded work model
+B05,Independent M0 comparison,4564 model results checked against independent M0,PASS,hybrid/gate.json,offline model,No timing inference
+B06,Reproduce accepted ORDER-C counters,652 overlapping rows agreed on six counters,PASS,offline-order-c-parity.txt,offline model,RF58-A overlap
+B07,Differing frontier choices,Verified by cited receipt,PASS,hybrid/selector-witnesses.json,offline model,Recorded research scope
+B08,Offline development gate,H3 qualified in six development families,PASS,hybrid/gate.json,offline model,Operation counts
+B09,Offline seed holdout gate,H3 qualified in four offline holdout families,PASS,hybrid/gate.json,offline model,Offline seeds only
+B10,Implement at most one design,One H3 design implemented,PASS,production.patch,offline model,Research opt-in
+C01,Explicit opt-in ORDER-H,Verified by cited receipt,PASS,production.patch; native-controls/status.json,native correctness,Recorded research scope
+C02,Rank and degree containment,Verified by cited receipt,PASS,e2_hybrid_frontier_design.md,native correctness,Recorded research scope
+C03,Authoritative snapshot correctness,727 oracle and preservation obligations passed,PASS,correct/attempts.jsonl,native correctness,42 bounded cases
+C04,Prestream fallback status,65-vertex preparation cap fell back before the stream,PASS,native-controls/prestream-cap/native.json,native correctness,Capacity witness
+C05,Existing modes and default preserved,All 12 existing configurations and accepted C1 compared on K2,PASS,correct/*.normalized.json; production.patch,native correctness,Compiler and fixture scoped
+C06,Bounded ASan/UBSan,Three targeted ASan/UBSan runs passed,PASS,native-controls/status.json; san-build.log,native correctness,Narrow upstream LSan suppression
+C07,Forced allocation and invalid-rank controls,No forced scratch allocation failure or malformed in-memory rank run,NOT_COLLECTED,e2_hybrid_native_validation.md,native correctness,Tests cover a preparation cap and actual work-guard aborts
+C08,Independent novel-label rollback,Full graph and typed codec rollback checked,PASS,native-controls/release-novel-label-abort/native.json,native correctness,Accepted fault hook
+C09,Separate committed and delivered failure,Delivered and committed prefixes verified separately,PASS,native-controls/postcommit-delivery/native.json,native correctness,Targeted postcommit fault
+C10,Reject requested Hybrid in bound IF-4,Two bound Hybrid requests rejected naturally,PASS,native-controls/status.json,native correctness,Fixture admission only
+C11,Cross-mode output and traversal preservation,FCM sequence and common counters matched for each fixed selector,PASS,correct/attempts.jsonl,native correctness,42 bounded cases
+C12,Build-specific stack evidence,"DFS frame 784 B in both builds, H3 selector frame 224 B",PASS,stack-usage.tsv,native correctness,GCC stack-use output
+D01,24 distinct development keys,Verified by cited receipt,PASS,plan.json,workload inventory,Recorded research scope
+D02,16 distinct holdout keys,Verified by cited receipt,PASS,plan.json,workload inventory,Recorded research scope
+D03,Graph and query hashes,Verified by cited receipt,PASS,plan.json,workload inventory,Recorded research scope
+D04,Host and workload scales,Verified by cited receipt,PASS,catalog.json,workload inventory,Recorded research scope
+D05,Adverse and output-heavy samples,Verified by cited receipt,PASS,catalog.json,workload inventory,Recorded research scope
+D06,"Typed label, symmetry and k strata",Verified by cited receipt,PASS,catalog.json,workload inventory,Recorded research scope
+D07,NewSP sample provenance,Four NewSP development and four holdout samples from disjoint induced partitions,PASS,catalog.json; workloads-final.log,workload inventory,One public parent graph and stream
+D08,Real team IF-2 target data,No actual team IF-2 target handoff in scope,BLOCKED,e2_deep_evaluation_report.md,workload inventory,Public NewSP samples reported separately
+D09,Independent holdout design,"Different seeds, query families where possible and disjoint NewSP vertices",PASS,catalog.json; plan.json,workload inventory,One shared public parent release
+D10,Synthetic versus public-source inventory,Verified by cited receipt,PASS,catalog.json,workload inventory,Recorded research scope
+E01,Clean Release builds,Verified by cited receipt,PASS,build-sha256.txt; candidate-build.log,native execution,Recorded research scope
+E02,Source and binary attestation,Verified by cited receipt,PASS,production.patch; plan.json,native execution,Recorded research scope
+E03,Common ordered output boundary,Verified by cited receipt,PASS,plan.json; scripts/rf67_campaign.py,native execution,Recorded research scope
+E04,Matched seeded execution,Verified by cited receipt,PASS,screen/inventory.json,native execution,Recorded research scope
+E05,Five screening repetitions,Verified by cited receipt,PASS,screen/attempts.jsonl,native execution,Recorded research scope
+E06,Ten confirmation repetitions,Verified by cited receipt,PASS,confirm/attempts.jsonl,native execution,Recorded research scope
+E07,Ten holdout repetitions,Verified by cited receipt,PASS,holdout/attempts.jsonl,native execution,Recorded research scope
+E08,Counterbalanced phase order,Verified by cited receipt,PASS,initial-schedule.json,native execution,Recorded research scope
+E09,Host contention and exclusion records,Verified by cited receipt,PASS,screen/attempts.jsonl,native execution,Recorded research scope
+E10,Recorded output-cap and resource failures,"Timeout, address-space and output-cap receipts accounted separately",PASS,exports/resource_failures.csv,native execution,Some incomplete runs have stderr only
+E11,T1/T2/T3 separated,Verified by cited receipt,PASS,audit.log,native execution,Recorded research scope
+E12,Actual launches versus obligations,Verified by cited receipt,PASS,exports/results.json,native execution,Recorded research scope
+F01,Anchors and DFS metrics,Verified by cited receipt,PASS,exports/attempt_metrics.csv,metric integrity,Recorded research scope
+F02,Candidates and typed lookup metrics,Verified by cited receipt,PASS,exports/attempt_metrics.csv,metric integrity,Recorded research scope
+F03,Per-step identities and timing,Verified by cited receipt,PASS,exports/step_metrics.csv,metric integrity,Recorded research scope
+F04,Orbit preparation and witness work,Verified by cited receipt,PASS,exports/rtt_metrics.csv,metric integrity,Recorded research scope
+F05,Hybrid selector paths and A1 scans,Verified by cited receipt,PASS,exports/rtt_metrics.csv,metric integrity,Recorded research scope
+F06,FCM staged/undo work,Verified by cited receipt,PASS,exports/rtt_metrics.csv,metric integrity,Recorded research scope
+F07,Allocation calls and bytes,Actual allocator calls and bytes unavailable,NOT_COLLECTED,e2_deep_bottleneck_analysis.md,metric integrity,Logical counters only
+F08,Peak RSS and logical payload,Verified by cited receipt,PASS,exports/attempt_metrics.csv,metric integrity,Recorded research scope
+F09,Physical copy/sort attribution,No current exclusive copy/sort timer,NOT_COLLECTED,e2_deep_bottleneck_analysis.md,metric integrity,Historical qualified model counts retained
+F10,Full ordered tuple and report volume,Verified by cited receipt,PASS,exports/attempt_metrics.csv,metric integrity,Recorded research scope
+F11,Hardware counter instrumentation,No working perf collector for local kernel,NOT_COLLECTED,host.txt,metric integrity,NOT_COLLECTED
+F12,Profile parity and timing boundaries,Verified by cited receipt,PASS,audit.log; exports/profile_attribution.csv,metric integrity,Recorded research scope
+G01,DM-B single-factor comparisons,Verified by cited receipt,PASS,exports/paired_comparisons.csv,paired analysis,Recorded research scope
+G02,Static and ORDER-C single-factor comparisons,Verified by cited receipt,PASS,exports/paired_comparisons.csv,paired analysis,Recorded research scope
+G03,FCM single-factor comparisons,Verified by cited receipt,PASS,exports/paired_comparisons.csv,paired analysis,Recorded research scope
+G04,Hybrid versus individual selectors,Verified by cited receipt,PASS,exports/paired_comparisons.csv,paired analysis,Recorded research scope
+G05,Matched factorial interaction,Verified by cited receipt,PASS,exports/interaction_analysis.csv,paired analysis,Recorded research scope
+G06,"Reproducible statistics, no censored speedups",Verified by cited receipt,PASS,exports/workload_summary.csv,paired analysis,Recorded research scope
+G07,Scalability across measured strata,Verified by cited receipt,PASS,exports/stratum_summary.csv,paired analysis,Recorded research scope
+G08,Nested timer bottleneck boundaries,Verified by cited receipt,PASS,exports/profile_attribution.csv,paired analysis,Recorded research scope
+G09,RTT-06 opportunity evidence,Historical S2 trace avoided zero accepted descents. Typed selectivity is scoped,INCONCLUSIVE,e2_deep_bottleneck_analysis.md,paired analysis,No new index or pruning mechanism trial
+G10,RTT-07 attribution evidence,Separate nested retrieval shares available. Exclusive copy and sort attribution missing,INCONCLUSIVE,e2_deep_bottleneck_analysis.md,paired analysis,T3 diagnostic and historical observer scope
+H01,Predeclared selection thresholds,Verified by cited receipt,PASS,protocol.md,research decision,Recorded research scope
+H02,Selection from development only,Verified by cited receipt,PASS,selection.json; audit.log,research decision,Recorded research scope
+H03,Held-out comparisons and regressions,"Two scoped wins, one scoped regression and thirteen inconclusive cases per finalist. No replacement gate passed.",INCONCLUSIVE,exports/comparison_classification.csv,research decision,Recorded research scope
+H04,Resource and performance Pareto sets,Verified by cited receipt,PASS,exports/pareto.csv,research decision,Recorded research scope
+H05,Scope-qualified configuration recommendation,Verified by cited receipt,PASS,e2_configuration_selection_decision.md,research decision,Recorded research scope
+H06,Actual production-target validation,No proven generalization on actual team workloads,BLOCKED,e2_deep_evaluation_report.md,research decision,Public sampled and synthetic scope
+H07,Fixture-only IF-4 scope,Hybrid admission rejected in bound IF-4,PASS,e2_deep_evaluation_report.md,research decision,Repository fixture scope only
+H08,Freeze and official authorization absent,Verified by cited receipt,PASS,e2_deep_evaluation_report.md,research decision,Recorded research scope
+I01,Exact FULL scope,Verified by cited receipt,PASS,audit.log,evidence verification,Recorded research scope
+I02,Explicit FOCUSED scope,Verified by cited receipt,PASS,final-negative-controls.json,evidence verification,Recorded research scope
+I03,Semantic checker negative controls,33 semantic negative controls detected and two positive controls passed,PASS,final-negative-controls.json,evidence verification,Case-bounded report mutations and plan gates
+I04,Measure lifecycle and file failures distinctly,Verified by cited receipt,PASS,exports/resource_failures.csv,evidence verification,Recorded research scope
+I05,Flat datasets and data dictionary,Verified by cited receipt,PASS,exports; e2_deep_metrics_dictionary.md,evidence verification,Recorded research scope
+I06,Recomputed plots,Verified by cited receipt,PASS,exports/figures,evidence verification,Recorded research scope
+I07,Minimal and focused reproduction,Focused and archive re-audit recorded. The FULL native workflow is provided for replay only.,PASS,scripts/reproduce_rf67.sh,evidence verification,Recorded research scope
+I08,Evidence manifest and verification,Manifest constructed after the acceptance snapshot. Separate seal verification receipt.,PASS,SHA256SUMS,evidence verification,Recorded research scope
+J01,Protected refs preserved,Verified by cited receipt,PASS,protected-refs.txt,preservation and handoff,Recorded research scope
+J02,Preserve frozen V2 and C1 release,Verified by cited receipt,PASS,artifacts-final.txt,preservation and handoff,Recorded research scope
+J03,No shared contract or E1 source changes,Verified by cited receipt,PASS,preservation.txt,preservation and handoff,Recorded research scope
+J04,No official experiment or new disallowed optimization,Verified by cited receipt,PASS,production.patch,preservation and handoff,Recorded research scope
+J05,Review-ready documentation and exact diff,Verified by cited receipt,PASS,e2_deep_evaluation_report.md,preservation and handoff,Recorded research scope
+J06,Approved feature-only push,Push status is recorded in a separate receipt after the sealed handoff,NOT_COLLECTED,push receipt,preservation and handoff,Feature branch only

@@ -1,0 +1,24 @@
+gate,expected,actual,status,evidence_class,evidence_locator,limit
+G01,Specified integration and authorization,Exact base tree and live Issue 56 verified,PASS,SOURCE_INSPECTION,00_IDENTITY/,Design-only authorization
+G02,Inspect current native and pinned exact upstream paths,Call path and repeated-work table mapped,PASS,SOURCE_INSPECTION,rtt03_source_audit.md,Source audit at pinned base
+G03,Distinguish anchor binding from new work,QR-L0 established and QR-L1 isolated,PASS,SOURCE_INSPECTION,rtt03_source_audit.md,No claim of new binding mechanism
+G04,Identify avoidable repeated work,Anchor status probe avoided while incident traversal and tree stay unchanged,PASS,OFFLINE_PROTOTYPE,08_ABLATION/paired.json,One probe maximum per selector call
+G05,Safe metadata lifetime and bounds,No large reduced plan and reviewed rank proposal has checked caps and immutable ownership,PASS,SOURCE_INSPECTION,rtt03_reduced_query_design.md,Native allocator and cap tests deferred to authorized B
+G06,Dynamic eligibility under total static order,XOR and UNKNOWN retained and N01 N02 N03 N22 detected,PASS,OFFLINE_PROTOTYPE,06_OFFLINE_PROTOTYPE/final/mutations.jsonl,Aligned with M2 NONE LEGACY model
+G07,Sound D-R events on correct snapshots,Strict missing boundary and update relation proof,PASS,MATHEMATICAL_PROOF,rtt03_correctness_proof.md,Admitted simple graphs
+G08,Completeness under missing deferral,Target-compatible branches and cut contradiction proved,PASS,MATHEMATICAL_PROOF,rtt03_correctness_proof.md,Uncensored complete traversal
+G09,No duplicate or coordinate coalescing,Unique per state and directed anchor plus orbit transport proof and raw test,PASS,MATHEMATICAL_PROOF + OFFLINE_PROTOTYPE,06_OFFLINE_PROTOTYPE/final/results.jsonl,No dedup used to qualify parity
+G10,Well-founded recursive measure,UNKNOWN count strictly decreases on every descent,PASS,MATHEMATICAL_PROOF,rtt03_correctness_proof.md,Finite supported graph
+G11,Global budget and global injectivity,Two diamond singleton-product counterexamples,PASS,OFFLINE_PROTOTYPE,06_OFFLINE_PROTOTYPE/final/mutations.jsonl,N08 equivalent to N21
+G12,Representative and inverse witness compatibility,C10-C13 verified and N17 N19 detected,PASS,OFFLINE_PROTOTYPE,06_OFFLINE_PROTOTYPE/final/summary.json,Offline typed permutation oracle
+G13,Independent M0 exact parity,2608 PASS over 326 admitted updates and one expected admission rejection,PASS,OFFLINE_PROTOTYPE,06_OFFLINE_PROTOTYPE/final/results.jsonl,Full ordered coordinates preserved
+G14,Adversarial coverage,Deferral tie asymmetric cap fallback and adverse cases exercised,PASS,OFFLINE_PROTOTYPE,rtt03_offline_evaluation.md,Native lifecycle tests remain proposed
+G15,Targeted sensitivity,18 traversal/output mutants and three isolated controls detected,PASS,OFFLINE_PROTOTYPE,06_OFFLINE_PROTOTYPE/final/mutations.jsonl,N08 N21 share one control
+G16,Independent ablations,Eight actual mode combinations with matching trace for metadata-only pairs,PASS,OFFLINE_PROTOTYPE,08_ABLATION/paired.json,Static list storage distinct from anchor exclusion
+G17,Account for prep and overhead,Recorded rank payload and logical operations with worsening witnesses,PASS,OFFLINE_PROTOTYPE + HYPOTHESIS,rtt03_reduced_query_design.md,Native timing unmeasured
+G18,Specify flag and fallback preservation,Complete fallback proof contract and six-anchor replay,PASS,OFFLINE_PROTOTYPE + HYPOTHESIS,rtt03b_implementation_plan.md,Native faults proposed
+G19,IF and transaction boundary design,Original tuple digest order and snapshot obligations mapped,PASS,SOURCE_INSPECTION + MATHEMATICAL_PROOF,rtt03b_implementation_plan.md,Official measurement remains blocked
+G20,Reviewable proposed native work,Source scope flags pseudocode and test gates documented,PASS,HYPOTHESIS,rtt03b_implementation_plan.md,Stage B unauthorized
+G21,Protect accepted sources and artifacts,Tracked scope and frozen byte identity audited,PASS,SOURCE_INSPECTION + HISTORICAL_EVIDENCE,10_PRESERVATION/,No prior results counted as fresh
+G22,Reproducible verified evidence,Separate checksum manifest and raw logs,PASS,OFFLINE_PROTOTYPE,SHA256SUMS,Manifest verified at handoff
+G23,Follow single-issue branch workflow,One clean feature branch and handoff of verified remote head,PASS,SOURCE_INSPECTION,11_FINAL_REVIEW/workflow.log,Review agent handles the single Draft PR
