@@ -1,0 +1,18 @@
+{
+  "case_id": "triangle_k1",
+  "k": 1,
+  "initial_graph": {
+    "vertices": [{"id": 101, "label": 0}, {"id": 205, "label": 0}, {"id": 311, "label": 0}],
+    "edges": [{"u": 101, "v": 205, "label": "link"}]
+  },
+  "query": {
+    "vertices": [{"id": 4, "label": 0}, {"id": 8, "label": 0}, {"id": 12, "label": 0}],
+    "edges": [
+      {"u": 4, "v": 8, "label": "link"}, {"u": 4, "v": 12, "label": "link"}, {"u": 8, "v": 12, "label": "link"}
+    ]
+  },
+  "updates": [
+    {"op": "+", "u": 205, "v": 311, "label": "link"},
+    {"op": "-", "u": 205, "v": 311, "label": "link"}
+  ]
+}

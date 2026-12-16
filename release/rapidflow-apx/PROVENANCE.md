@@ -1,0 +1,19 @@
+# Reference and candidate identity
+
+The reference is the E2 v2 binary pinned by Official Approval v2 and Kit v11.
+
+| Artifact | Identity |
+|---|---|
+| Official E2 v2 package manifest | `2435c9470f6de18a34462b31cf5fe5442b184b2c559aec8a132d5988d36faf02` |
+| Official E2 v2 executable SHA-256 | `2eaffb96895acd5de88285287830d4e5cc3486ee10598d948d50ceebe8c3a9a0` |
+| RF65 baseline commit | `141b9e3d3b55db20b95070a88e543d3cb260baa4` |
+| RF65 tree | `8194355b29d463c50a2d3b35d6d399122bbec701` |
+| E2 v2 source tree after the approved IF-4 patch | `6eabe75653642930c5dd739fe5d225a7edb78484` |
+| E2 v2 declared Git commit | `7d6e5e3f4ddd71d58d82aae1af97e62209caa8e2` |
+| RapidFlow upstream commit | `2ea4f4c35bcee95940a5e6c17a74a2a111afc2c1` |
+| Kit v11 manifest | `91c23aa1e1c5a3829dea192d0b001edb4bb0dcd7ab68bd50d7a268a9a96f38f8` |
+| Approval v2 JSON | `3d478fd3375b2c5d6f7468b6221c1b8a45f099f6118c90f2fc42b4fddfac51dd` |
+
+RF65 plus the approved IF-4 patch reproduces the complete declared v2 source tree. A verification build using GCC 13.3 and an embedded source-path mapping matched the official E2 v2 executable byte-for-byte. The historical build receipt is unavailable. Replaying patch author and committer metadata produced a different Git commit object with the same tree. These are separate identities.
+
+The standalone assembly exports the verified RF65 inputs, verifies the patched `harness_runner.cpp` blob and then applies `standalone.patch`. The latter controls the public CLI and excludes M1 dispatch and test entrypoints from the product target. It carries no search-core changes. The installable artifact has its own build identity and qualification evidence.
