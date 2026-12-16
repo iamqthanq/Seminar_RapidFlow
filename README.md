@@ -1,58 +1,71 @@
-# Seminar_RapidFlow — NetFlow / CSM Research Workspace
+# RapidFlow-APX
 
-Workspace for **reproducible research on RapidFlow (PVLDB 2022)** using **NetFlow**. This repo is independent from the team repository `seminar-csm`.
+RapidFlow-APX implements **Approximate Continuous Subgraph Matching** on undirected, labeled graphs. Given a query, an initial data graph, and an ordered stream of edge updates, it reports the mappings that enter or leave the match set after each update.
 
-**Current Research Direction — Direction D (2026-11-18, Issue #28):**
-The project is executing **Direction D: RapidFlow-APX Native Integration**, extending the original RapidFlow C++ codebase to support Approximate Continuous Subgraph Matching (APX CSM) under **Edge Recall** and **S2 connectivity** ($0 \le k < \lambda(Q)$).
-- **Mandatory Native Integration:** The final deliverable requires genuine reuse of original RapidFlow components (Graph representation, Global Views, memory-efficient relation layouts, streaming pipelines) combined with an integrated APX update and search kernel. Standalone Python engines, uncoupled C++ ports, or count-only wrappers do not fulfill this objective.
-- **Current Phase:** P0–P1 (Issue #28: contract audit, RapidFlow source audit, typed boundary/NLF probes, and Decision R1). Native production engine implementation begins in P2 upon R1 approval.
-- **Foundational Assets (DSTAR-01–03, Completed):** DSTAR-01 established the working contract ([docs/dstar_problem_contract_v1.md](docs/dstar_problem_contract_v1.md)) and independent M0 Oracle ([scripts/dstar_oracle.py](scripts/dstar_oracle.py)). DSTAR-02 verified M1-enum-Exact-k ([scripts/dstar_m1_enum.py](scripts/dstar_m1_enum.py)) and bare M2-Event-k ([scripts/dstar_m2_event.py](scripts/dstar_m2_event.py)) across 840 corpus cases and 56 stream configurations ([docs/dstar02_validation_report.md](docs/dstar02_validation_report.md)). DSTAR-03 completed the 65-workload paired pilot (390 runs, [docs/dstar03_pilot_report.md](docs/dstar03_pilot_report.md)) confirming 100% M0 correctness.
-- **Methodological Clarifications:** The pilot metric `budget_units` is an internal engine safety counter, not an invariant theoretical work metric; observed budget ratios ($W_{\text{M1}}/W_{\text{M2}} \approx 1.52$ in synthetic matrix) reflect disaggregated operation counting rather than proven general search work reduction. Zero events on tiny NetFlow probes ($|S| \le 8$) reflect localized event sparsity in tiny induced subgraphs, not a definitive proof that $|S| \ge 64$ is universally required. Legacy Model C work (APX-01–04) remains preserved as historical evidence. Advisor approval for Gate 0A remains pending.
+An injective mapping must preserve vertex labels. A query edge counts toward Edge Recall when the corresponding data edge has the same label. The integer budget `k` allows up to `k` absent or differently labeled query edges, with `0 <= k < λ(Q)`, the edge connectivity of the query. Extra data edges are allowed.
 
-## Bàn giao cho AI ở tài khoản khác
+The native C++ implementation uses Event Boundary Search and directed anchor orbit reduction (DM-B). It emits every distinct ordered mapping, including symmetric mappings. If optional orbit preparation hits its cap, it uses exact legacy anchor search and reports that fallback.
 
-**Đọc [AI_PROJECT_HANDOFF.md](AI_PROJECT_HANDOFF.md)** để hiểu đầy đủ bài toán CSM, trạng thái nghiên cứu, phân công AI quản lý/AI Coding Agent/AI phản biện, quy trình Issue–Draft PR, bằng chứng cần nộp và quy tắc GitHub. File này là bản snapshot có thể tải rồi gửi cho một AI/tài khoản khác, không tự cấp quyền truy cập GitHub hoặc Linux. Đọc các Issue/PR mới nhất trước khi hành động.
+## Requirements
 
-## Map
+- Linux, a C++17-capable compiler, CMake 3.16 or newer, and OpenSSL development headers and `libcrypto`.
+- Bash, Git and GNU core utilities for dependency setup. The dependency script retrieves a checksum-verified subset of RapidFlow at the pinned commit. An [offline setup](docs/DEPENDENCIES.md) is also available.
+- Python 3.8 or newer to run the optional smoke test.
 
-| Directory | Purpose |
-|---|---|
-| `baselines/rapidflow/` | upstream source reference, immutable commit and build record |
-| `external/` | local third-party source checkout(s), ignored by Git |
-| `data/netflow/` | original dataset files (ignored); manifest and provenance |
-| `data/queries/` | versioned queries and workload descriptions |
-| `data/streams/` | update streams (ignored); reproducibility notes |
-| `configs/` | experiment manifest templates |
-| `scripts/` | inventory, execution wrapper, result capture |
-| `tests/` | correctness integration and test-case notes |
-| `results/raw/` | logs and time measurements (ignored) |
-| `results/summary/` | reviewed summaries, never unverified measurements |
-| `research/hypotheses/` | measurable bottleneck hypotheses |
-| `research/prior_art/` | related work and novelty checks |
-| `research/decisions/` | decisions and rejected approaches |
-| `docs/` | experimental protocol, Codex instructions |
+The release was checked on Linux x86-64 with GCC 13.3, CMake 3.28 and OpenSSL 3.
 
-## Git push policy
+## Installation
 
-**Branch policy v2 (2026-11-04):** Work only inside `iamqthanq/Seminar_RapidFlow`. Each approved Issue uses a new `feature/rfNN-*` branch based on `QuangThang`. Gemini can push **only** the active feature branch via `bash scripts/push_issue_branch.sh`, then create one Draft PR **into `QuangThang`** with `bash scripts/open_issue_pr.sh <ISSUE_NUMBER>`. Additional commits update the same PR. Agent must never push directly to `QuangThang` or `main` or merge any PR; user authorizes merges. See `AGENTS.md`, `GEMINI.md`, `docs/BRANCH_POLICY.md`. RF-01 was pushed directly before policy v2 and is reviewed via its existing commit.
-
-## Workflow
-
-1. Inventory existing local source and NetFlow before downloading or changing anything.
-2. Pin original RapidFlow commit, record flags and exact dataset/query/update stream.
-3. Verify correctness on small graphs (compare **actual mapping sets**, not just counts).
-4. Run baseline with bounded resources and preserve runtime, RSS, logs, exit status.
-5. Profile: separate index maintenance, search, enumeration, and output costs. Identify unavoidable output explosion.
-6. Record a falsifiable hypothesis and check prior art before changing the algorithm.
-7. Submit code, tests, configuration and results in a PR; reviewer decides, never self-merge.
-
-## Commands
-
-```bash
-python3 scripts/inventory.py
-python3 scripts/run_case.py --help
+```sh
+git clone https://github.com/iamqthanq/Seminar_RapidFlow.git RapidFlow-APX
+cd RapidFlow-APX
+bash scripts/setup-upstream.sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+cmake --build build --parallel 1
+cmake --install build --prefix install
+./install/bin/rapidflow-apx --version
 ```
 
-Run wrapper only once a real executable and workload exist. **The runner does not assume RapidFlow's CLI flags; provide an explicitly reviewed command.** See `docs/RUN_PROTOCOL.md`.
+Use `-DBUILD_TESTING=OFF` for a build without Python. The installation includes the executable, example and documentation.
 
-No source, dataset, benchmark numbers or research claim is generated by this scaffold.
+## Quick start
+
+```sh
+./install/bin/rapidflow-apx --workload examples/triangle.json --if3-digest --output triangle-result.json
+```
+
+The [example](examples/triangle.json) uses a triangle query with `k=1`. Inserting an edge yields six `ENTERED` mappings. Deleting that edge yields six `EXITED` mappings. The report includes ordered tuples, counts and an IF-3 digest for each update.
+
+## Input and output
+
+- **Workload JSON** uses `initial_graph`, `query`, `k` and `updates`. Vertices have `id` and `label`. Edges have `u`, `v` and `label`. Updates add an `op` of `+` or `-`. JSON supports signed external IDs and distinguishes numeric labels from string labels.
+- **Raw text** uses `-d` for the initial graph, `-q` for the query, `-u` for the stream and `-k` for the budget. Graph records are `v id label` and `e u v label`. Stream records are `e u v label` for insertion and `-e u v label` for deletion. Raw IDs and label tokens are unsigned integers.
+- **Managed input** uses `--manifest` with an `rf40-dataset-manifest-v1` package. Its codec and registered input hashes bind the data, query and stream. Query and budget come from the manifest or the applicable CLI options.
+
+In correctness mode, `entered_tuples` and `exited_tuples` hold data vertex IDs in the original query's reported canonical order. Read `status`, `execution.completed_steps` and per-step commit states before consuming results. `--if3-digest` adds the digest to explicit output. The [algorithm guide](docs/ALGORITHM.md) describes bound IF-4 digest-only mode and the observation used by IF-5.
+
+## Algorithm
+
+For an insertion, Event Boundary Search inspects the graph with the edge present. For a deletion, it inspects the graph before removing the edge. The anchored DFS assigns vertices and tracks PRESENT and MISSING query edges using the fixed C1 frontier and validation policy. DM-B searches one representative per applicable directed anchor orbit and reconstructs the other ordered mappings with inverse witnesses. The transaction publishes an update's events after commit. See the [algorithm guide](docs/ALGORITHM.md).
+
+## Testing and reproducibility
+
+```sh
+(cd build && ctest --output-on-failure)
+sha256sum -c docs/SOURCE_SHA256SUMS
+```
+
+The smoke test checks both event sets, commit status and the expected IF-3 digest. The [provenance record](docs/PROVENANCE.md) identifies the tested C1 source, the reference executable and the checksum inventory. Each local rebuild has its own build identity.
+
+## Known limitations
+
+- The search can grow combinatorially, even on an update that produces zero events. High-degree vertices can amplify this cost.
+- Large ordered event sets can require substantial time and memory. Digest-only mode still enumerates event keys for duplicate protection.
+- Large query automorphism groups can exceed the orbit metadata cap. Legacy fallback may start more anchor searches.
+- LeakSanitizer found a graph-index allocation leak in the pinned upstream on a small fixture. See the [dependency notes](docs/DEPENDENCIES.md).
+
+## Attribution and license
+
+RapidFlow-APX uses graph and utility code from [RapidFlow](https://github.com/shixuansun/RapidFlow). Cite the upstream work as Shixuan Sun, Xibo Sun, Bingsheng He and Qiong Luo, *RapidFlow: An Efficient Approach to Continuous Subgraph Matching*, PVLDB 15(11), 2415–2427, 2022. [Publication record](https://dblp.org/rec/journals/pvldb/SunSHL22.html)
+
+The [upstream MIT notice](docs/RAPIDFLOW_LICENSE.txt) applies to the upstream code. RapidFlow-APX's project-wide license remains pending a decision by the repository owner.
