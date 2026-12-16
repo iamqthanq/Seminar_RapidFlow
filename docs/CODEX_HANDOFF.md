@@ -1,28 +1,5 @@
-# Codex / Gemini handoff — workflow v2
+# Contributor handoff
 
-- Repository `iamqthanq/Seminar_RapidFlow` only. Read `AGENTS.md`, `GEMINI.md`, and `docs/BRANCH_POLICY.md` first.
-- Use one feature branch from `QuangThang` per approved Issue: `feature/rfNN-topic`.
-- Commit locally, push **only** this feature branch with `bash scripts/push_issue_branch.sh`.
-- Open one Draft PR to `QuangThang` using `bash scripts/open_issue_pr.sh <ISSUE_NUMBER>`; keep all fixes on this same PR. Never push to QuangThang/main and NEVER merge.
-- Keep RapidFlow upstream pristine. Do not implement UACR or any other optimization unless explicitly accepted after profiling and prior-art review.
-- Inventory sources and NetFlow provenance. No data mutation to hide failures. Don't mix 10k NewSP update streams with RapidFlow paper's 10% benchmark.
-- Distinguish count-only from full explicit delta embeddings. Do not claim correctness or speedup from only a smoke count.
-- Every PR requires complete attempted cases, input SHA-256, exact commands, CPU/RAM/compiler/flags, exit code, times, RSS, logs, limitations and independent oracle evidence when requested.
-- Classify claims PAPER/BUILD/SMOKE/CORRECT/BENCHMARK/HYPOTHESIS. All phases need manager review, external AI critique and explicit approval before next gate.
-- Current Active Direction: **Direction D (Issue #32 / Draft PR #33 / D-INT-03 / Phase P3)**. Objective: Implement native C++ M1-enum and bare M2 event search engines in `extensions/rapidflow_apx`, integrate with Phase P2 foundation, verify 100% against independent Python M0 Ground Truth Oracle across 840 corpus cases and 56 dynamic streams, and complete Decision Record R3.
-- **Status of Phase P2:** Merged into `QuangThang` via Draft PR #31 (`88fbe200ff9217f4dccbad08bfa448d067d2ce4e`), Issue #30 closed.
-- **Status of Phase P3:** Implementation and canonical verification complete (Final Definition of Done Closure).
-  - Implemented `ApxQueryPlan` (native $\lambda(Q)$ via Edmonds-Karp BFS augmenting path max-flow, fail-closed D-R validation $0 \le k < \lambda(Q)$, incident edge indexing).
-  - Implemented `ApxM1EnumEngine` (exact $Q - D$ variant search, anchored seed mapping, strict $R(f) = D$ missing set filter).
-  - Implemented `ApxM2EventEngine` (bare direct DFS branching on PRESENT/MISSING, deferred vertex commitments, incident edge resolution, leaf invariant guard, exposed `find_frontier_edge` seam, deterministic fault hooks).
-  - Implemented `ApxStreamingEngine` (ACID transaction coordination, update pre-validation, query label relevance filtering, M1/M2 search kernel dispatch, and per-step counter tracking; tuple validation and duplicate emission detection are enforced fail-closed by `ApxTupleSink`, while active-set reconstruction is verified externally by the test runner against M0).
-  - Standalone native harness `tests/native/rapidflow_apx_engines/build/rapidflow_apx_native` rebuilt cleanly.
-  - Verification: 25 hand & adversarial cases (25/25 PASS); 840 correctness corpus cases (840/840 M1 & 840/840 M2 bit-for-bit with M0 Oracle, 8,002 truth events, zero duplicates); 56-stream matrix (672/672 M1 & 672/672 M2 step agreements, 672/672 active-set reconstructions match M0).
-  - Mutation & Fail-Closed Suite: 106/106 adversarial mutations detected (100.0% detection rate) across Levels A–D.
-  - Native Witness Suite (Group X): 6 dedicated invariant and fault isolation tests passing cleanly.
-  - Repository regression: 551 tests in repository test suite PASS with 0 failures and 0 errors in ~130s.
-  - Decision R3 completed (`docs/research_decisions/D-R3-native-engines.md`) answering all 12 questions with verdict `ENGINES_VERIFIED_READY_FOR_P4_DESIGN (PENDING INDEPENDENT MERGE REVIEW / APPROVAL)`.
-  - Comprehensive closure audit completed in `docs/rapidflow_apx_p3_issue32_closure_audit.md`.
-  - Upstream pinned `2ea4f4c35bcee95940a5e6c17a74a2a111afc2c1` remains 100% pristine.
-  - Status: `READY_FOR_INDEPENDENT_MERGE_REVIEW`.
-- **Next action:** Independent merge review and merge of Draft PR #33 into `QuangThang` for Issue #32 by user/maintainer. Phase P4 (approximate pruning $\delta'$ & NLF filters) design will begin only after explicit user approval.
+Read [AGENTS.md](../AGENTS.md), [GEMINI.md](../GEMINI.md) and [the branch policy](BRANCH_POLICY.md) before working on this repository.
+
+The public tree builds the frozen RapidFlow-APX E2 v2 C1 configuration. See [the build and usage guide](../README.md), [the algorithm contract](ALGORITHM.md) and [source provenance](PROVENANCE.md). The historical research workspace, prototype engines, experimental harnesses and independent correctness tools remain at the archived [QuangThang revision](https://github.com/iamqthanq/Seminar_RapidFlow/tree/a9d248183d11d0cb2baf29d49492b54c6a436614). Use research tools from an isolated checkout at a pinned revision for independent verification.
