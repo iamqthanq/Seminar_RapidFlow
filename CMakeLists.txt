@@ -36,9 +36,11 @@ target_include_directories(rapidflow-apx PRIVATE
 target_link_libraries(rapidflow-apx PRIVATE OpenSSL::Crypto)
 
 install(TARGETS rapidflow-apx RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
-install(FILES README.md docs/ALGORITHM.md docs/DEPENDENCIES.md docs/PROVENANCE.md
-              docs/RAPIDFLOW_LICENSE.txt
-        DESTINATION "${CMAKE_INSTALL_DOCDIR}")
+install(FILES README.md DESTINATION "${CMAKE_INSTALL_DOCDIR}")
+install(FILES docs/ALGORITHM.md docs/DEPENDENCIES.md docs/PROVENANCE.md
+              docs/RAPIDFLOW_LICENSE.txt docs/SOURCE_SHA256SUMS
+        DESTINATION "${CMAKE_INSTALL_DOCDIR}/docs")
+install(FILES cmake/rapidflow-upstream.sha256 DESTINATION "${CMAKE_INSTALL_DOCDIR}/cmake")
 install(DIRECTORY examples DESTINATION "${CMAKE_INSTALL_DOCDIR}")
 
 option(BUILD_TESTING "Enable the bounded release smoke test" OFF)
