@@ -40,6 +40,6 @@ target_include_directories(rapidflow-apx PRIVATE
 target_link_libraries(rapidflow-apx PRIVATE OpenSSL::Crypto)
 
 install(TARGETS rapidflow-apx RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
-install(FILES README.md ALGORITHM.md ${upstream}/LICENSE
+install(FILES README.md ALGORITHM.md PROVENANCE.md ${upstream}/LICENSE
         DESTINATION ${CMAKE_INSTALL_DOCDIR})
 install(DIRECTORY examples DESTINATION ${CMAKE_INSTALL_DOCDIR})
