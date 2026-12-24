@@ -29,4 +29,4 @@ References #
 - [ ] External critique pending
 - [ ] Manager approval pending
 
-**BASE MUST BE QuangThang. Do not merge without user authorization.**
+**RF79+ BASE MUST BE E2-Next. Never target QuangThang or main. Do not merge; the owner alone performs integration.**
