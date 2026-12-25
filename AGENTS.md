@@ -1,40 +1,42 @@
-# Repository-bound agent instructions — Branch policy v2
+# Repository-bound agent instructions — E2-Next branch policy v3
 
 ## Allowed repository and branch model
 
 - Only repository: **https://github.com/iamqthanq/Seminar_RapidFlow**.
-- Protected integration branch: **QuangThang**.
-- Protected release branch: **main**. The USER ALONE decides any merge into main.
-- For each approved Issue, agent creates **one work branch** named `feature/rfNN-topic` FROM the updated `origin/QuangThang`. Example: `feature/rf02-correctness`.
-- Agent may commit and push **only its active feature branch to the same-named remote feature branch** in this repository.
-- **The only permitted push command:** `bash scripts/push_issue_branch.sh`.
-- After first push, open **one Draft PR into QuangThang** with `bash scripts/open_issue_pr.sh <ISSUE_NUMBER>`. Subsequent pushes update that SAME PR. Link relevant Issue and provide full logs/evidence. **Do not create a separate PR for every commit.**
-- **Do NOT merge any PR**, do not push directly into `QuangThang` or `main`, and do not create a PR targeting `main`. Only the user approves merging to QuangThang and eventually to main.
+- **E2-Next** is the integration branch for E2's second development cycle, starting at RF79. Only the user may approve and perform merges into it.
+- **QuangThang** is the completed first-cycle historical branch. **main** is the frozen release branch. Preserve both; do not target either with second-cycle PRs.
+- For each approved RF79-or-later implementation Issue, create exactly one feature branch (`feature/rf79-order-c-requalification`, for example) from the freshly fetched, verified `origin/E2-Next`. A historical Official source/ELF used for an experiment is a separate pinned comparator, not the integration base.
+- Commit only to the active, approved feature branch. The only permitted push command is `bash scripts/push_issue_branch.sh`: same-name feature branch in this repository only.
+- After the first push, open exactly one **Draft PR into E2-Next** using `bash scripts/open_issue_pr.sh <ISSUE_NUMBER>`. Later pushes update the SAME PR. Link the Issue and retain evidence.
+- Do not directly push to, merge into, or rewrite `main`, `QuangThang`, or `E2-Next`. Never open second-cycle PRs to main or QuangThang. Do not auto-merge any PR. Release changes require separate explicit user decisions.
 
 ## Absolute safety constraints
-1. No push outside this repository, nor to `main`, `QuangThang`, other features, tags or forks.
-2. No force push, deleting remote branches, `--all`, `--mirror`, or modifying remote URLs / hook configuration.
-3. Never bypass `.githooks/pre-push` (`--no-verify`, `-c core.hooksPath=...`) or bypass the restriction through GitHub API/MCP, alternate checkout, or account credentials.
-4. Respect GitHub Issue scope. One active implementation Issue at a time; the user approves moving to next gate.
-5. Keep `baselines/rapidflow/source/` pristine at pinned `2ea4f4c35bcee95940a5e6c17a74a2a111afc2c1`. Third-party source, NetFlow raw data, large logs and binaries remain out of Git.
-6. Include all attempted cases, exact commands, input SHA-256, software/hardware/flags, exit/time/RSS, raw evidence and independent correctness where relevant. Never equate count-only with explicit embedding enumeration.
-7. If instructions conflict, STOP and ask for user clarification; never relax limits by inference.
+
+1. No push outside this repository, to protected/integration/historical branches, other features, tags or forks.
+2. No force push, deletion, `--all`, `--mirror`, remote URL changes, or disabling/modifying installed hook configuration to bypass policy.
+3. Never bypass `.githooks/pre-push` through `--no-verify`, alternate configuration, API/MCP, other checkouts, or credentials. In a fresh isolated clone configure `core.hooksPath=.githooks` and `push.default=nothing`.
+4. Respect approved GitHub Issue scope and one active implementation Issue at a time. RF78 (#77) remains paused; RF79 (#78) experimental approval is not source implementation approval.
+5. Keep the pinned upstream RapidFlow (`2ea4f4c35bcee95940a5e6c17a74a2a111afc2c1`) pristine. Keep third-party source, NetFlow raw data, large logs and binaries out of Git.
+6. Include all attempted cases, exact argv and input SHA-256, software/hardware/flags, exit/time/RSS, raw evidence and independent correctness. Never equate count-only with explicit enumeration.
+7. Never reset, clean, overwrite, or switch a dirty historical worktree. Use an isolated checkout/worktree for new research. If instructions or approval conflict, STOP and ask the user.
 
 ## Standard agent workflow
+
+In a clean isolated checkout (not an existing dirty repository):
 ```bash
-cd ~/Desktop/Seminar_RapidFlow
 gh issue view 1 -R iamqthanq/Seminar_RapidFlow
-# Read the current approved Issue, e.g. gh issue view 4 -R ...
+gh issue view 78 -R iamqthanq/Seminar_RapidFlow  # replace with assigned Issue
 git status --short --branch
-git fetch origin QuangThang
-git switch QuangThang
-git pull --ff-only origin QuangThang
-git switch -c feature/rf02-correctness
-# Implement & test the explicitly approved Issue; commit with reproducibility evidence.
+git fetch origin refs/heads/E2-Next:refs/remotes/origin/E2-Next
+git switch -c feature/rf79-order-c-requalification origin/E2-Next
+# Implement and test only the explicitly approved Issue scope.
+# Commit verified changes and reproducibility evidence to this feature branch.
 bash scripts/push_issue_branch.sh
-bash scripts/open_issue_pr.sh 4
+bash scripts/open_issue_pr.sh 78
 ```
 
-**Important:** RF-01 (Issue #2, commit `d358082`) is a *pre-v2 legacy exception*: it was already directly pushed to QuangThang before per-Issue PRs were adopted. Do not rewrite history to manufacture an RF-01 PR. Review RF-01 by commit evidence.
+If E2-Next has moved, stop to review and reconcile the feature before push; scripts do not automatically merge/rebase/reset. Later RF numbers (including RF100+) follow the same policy.
 
-Further rules: `GEMINI.md`, `docs/BRANCH_POLICY.md` and `docs/CODEX_HANDOFF.md`.
+**History:** RF01–RF78 use their recorded historical context; RF-01 was a legacy direct push (`d358082`). Do not revise old PRs, commits, checkpoints or published evidence.
+
+Further rules: `GEMINI.md`, `docs/BRANCH_POLICY.md`, `docs/CODEX_HANDOFF.md`.
