@@ -10,6 +10,7 @@
 #include "rapidflow_apx/transaction_manager.h"
 #include "rapidflow_apx/tuple_sink.h"
 #include "rapidflow_apx/m2_event_engine.h"
+#include "rapidflow_apx/order_c_memo.h"
 #include "rapidflow_apx/engine_counters.h"
 #include "rapidflow_apx/profiler.h"
 #include "rapidflow_apx/nlf_signatures.h"
@@ -69,6 +70,7 @@ public:
     const FrontierDiagnostics& frontier_diagnostics() const noexcept { return frontier_diagnostics_; }
     const FcmTotals& fcm_totals() const noexcept { return fcm_totals_; }
     const OrderCWork* order_c_totals() const noexcept { return order_c_ ? &order_c_->totals : nullptr; }
+    const BoundedDegreeMemo* order_c_memo() const noexcept { return order_c_memo_.get(); }
     bool dm_b_active() const noexcept { return dm_b_.has_value(); }
     const DmBCounters& dm_b_totals() const noexcept { return dm_b_totals_; }
     StreamStepResult execute_step(const UpdateOperation& update, uint32_t step_index);
@@ -113,7 +115,10 @@ private:
     friend struct NativeDmBAccess;
     FrontierReport initialize_static_frontier();
     OrderCScratch::Status initialize_order_c(uint64_t bytes, uint64_t touches, uint64_t work_limit);
+    friend struct OrderCMemoTestAccess;
+    OrderCMemoStatus initialize_order_c_memo(uint64_t bytes, uint64_t touches);
     std::unique_ptr<OrderCScratch> order_c_;
+    std::unique_ptr<BoundedDegreeMemo> order_c_memo_;
     FcmStatus initialize_fcm(uint64_t work_limit);
     std::optional<FcmWork> fcm_;
     FcmTotals fcm_totals_;

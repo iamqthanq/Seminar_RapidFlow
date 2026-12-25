@@ -38,6 +38,9 @@ struct NativeDmBAccess {
         return engine.initialize_fcm(work_limit);
     }
     static auto initialize_frontier(ApxStreamingEngine& engine) { return engine.initialize_static_frontier(); }
+    static auto initialize_order_c_memo(ApxStreamingEngine& engine, const HarnessOptions& opts) {
+        return engine.initialize_order_c_memo(opts.order_c_bytes, opts.order_c_init_touches);
+    }
     static auto initialize_order_c(ApxStreamingEngine& engine, const HarnessOptions& opts) {
         return engine.initialize_order_c(opts.order_c_bytes, opts.order_c_init_touches, opts.order_c_step_limit);
     }
@@ -870,6 +873,10 @@ int run_workload_with_options(
         std::cerr << "Error: ORDER-C requires M2, NLF NONE, neighbor LEGACY and non-IF4 execution\n";
         return static_cast<int>(ExitCode::CLI_ARG_ERROR);
     }
+    if (opts.order_c_memo && (!opts.order_c || opts.fused_validation)) {
+        std::cerr << "Error: Bounded M5 requires ORDER-C and legacy candidate validation\n";
+        return static_cast<int>(ExitCode::CLI_ARG_ERROR);
+    }
     const bool bound_if4 = !opts.if4_binding_path.empty();
     if (bound_if4 != !opts.if4_binding_sha256.empty() || (bound_if4 && !if4)) {
         std::cerr << "IF4_BINDING_REQUIRED_PAIR\n";
@@ -1339,6 +1346,8 @@ int run_workload_with_options(
             const auto start = profiling_enabled ? ProfilingClock::now() : ProfilingTimePoint{};
             using Status = OrderCScratch::Status;
             const auto status = NativeDmBAccess::initialize_order_c(streaming_engine, opts);
+            const auto memo_status = opts.order_c_memo ?
+                NativeDmBAccess::initialize_order_c_memo(streaming_engine, opts) : OrderCMemoStatus::OFF;
             const auto ns = profiling_enabled ? std::chrono::duration_cast<ProfilingNanoseconds>(
                 ProfilingClock::now() - start).count() : 0;
             auto& out = root_out["frontier_order"];
@@ -1353,7 +1362,27 @@ int run_workload_with_options(
             out["build_status"] = json::Value(name);
             out["fallback_reason"] = fallback ? json::Value(name) : json::Value();
             out["degree_strategy"] = active ? json::Value("A1") : json::Value();
-            out["work_schedule"] = json::Value("order-c-v1");
+            const bool memo_active = memo_status == OrderCMemoStatus::ACTIVE;
+            out["work_schedule"] = json::Value(memo_active ? "order-c-v2-memo" : "order-c-v1");
+            auto& memo_out = out["memo"];
+            const char* memo_name = "OFF";
+            switch (memo_status) {
+                case OrderCMemoStatus::OFF: break;
+                case OrderCMemoStatus::ACTIVE: memo_name = "ACTIVE"; break;
+                case OrderCMemoStatus::A1_UNAVAILABLE: memo_name = "A1_UNAVAILABLE"; break;
+                case OrderCMemoStatus::COMBINED_CAP: memo_name = "COMBINED_CAP"; break;
+                case OrderCMemoStatus::OPTIONAL_ALLOC: memo_name = "OPTIONAL_ALLOC"; break;
+            }
+            memo_out["requested"] = json::Value(opts.order_c_memo ? "bounded-m5" : "off");
+            memo_out["effective"] = json::Value(memo_active ? "bounded-m5" : "off");
+            memo_out["build_status"] = json::Value(memo_name);
+            memo_out["disabled_reason"] = opts.order_c_memo && !memo_active ? json::Value(memo_name) : json::Value();
+            memo_out["slots"] = unsigned_json(memo_active ? BoundedDegreeMemo::slots : 0);
+            memo_out["admission_capacity"] = unsigned_json(memo_active ? BoundedDegreeMemo::capacity : 0);
+            memo_out["init_touches"] = unsigned_json(memo_active ? BoundedDegreeMemo::slots : 0);
+            memo_out["storage_bytes"] = unsigned_json(memo_active ? sizeof(BoundedDegreeMemo) : 0);
+            memo_out["combined_admitted_bytes"] = unsigned_json(memo_active ?
+                BoundedDegreeMemo::admitted_bytes(num_q) : active ? OrderCScratch::accounted_bytes(num_q) : 0);
             out["step_work_limit"] = unsigned_json(opts.order_c_step_limit);
             out["scratch_bytes"] = unsigned_json(active ? OrderCScratch::accounted_bytes(num_q) : 0);
             out["initialization_touches"] = unsigned_json(active ? num_q : 0);
@@ -1425,6 +1454,27 @@ int run_workload_with_options(
             out["scratch_entries_cleared"] = counter_json(totals.cleared);
             out["work_units"] = counter_json(totals.total_units);
             out["work_exhausted_steps"] = counter_json(totals.exhausted_steps);
+            const auto* memo = streaming_engine.order_c_memo();
+            const OrderCMemoCounters empty_memo;
+            const auto& m = memo ? memo->counters() : empty_memo;
+            auto& memo_out = out["memo"];
+            memo_out["callback_setups"] = counter_json(m.callbacks);
+            memo_out["logical_degree_requests"] = counter_json(totals.reads);
+            memo_out["hits"] = counter_json(m.hits);
+            memo_out["misses"] = counter_json(m.misses);
+            memo_out["cold_reads"] = counter_json(memo ? m.cold_reads : totals.reads);
+            memo_out["hashes"] = counter_json(m.hashes);
+            memo_out["bucket_probes"] = counter_json(m.probes);
+            memo_out["key_collisions"] = counter_json(m.collisions);
+            memo_out["capacity_bypasses"] = counter_json(m.capacity_bypasses);
+            memo_out["probe_limit_bypasses"] = counter_json(m.probe_bypasses);
+            memo_out["slot_publications"] = counter_json(m.publications);
+            memo_out["touched_pushes"] = counter_json(m.touched_pushes);
+            memo_out["reset_reservations"] = counter_json(m.reset_reservations);
+            memo_out["actual_reset_touches"] = counter_json(m.reset_touches);
+            memo_out["partial_read_aborts"] = memo ? counter_json(m.partial_read_aborts) : json::Value();
+            memo_out["max_occupancy"] = unsigned_json(m.peak_occupancy);
+            memo_out["memo_accounting_units"] = counter_json(m.accounting_units);
         };
         ProfilingTimePoint eng_t1 = ProfilingClock::now();
         run_profiling.engine_and_nlf_init_ns = std::chrono::duration_cast<ProfilingNanoseconds>(eng_t1 - eng_t0).count();
