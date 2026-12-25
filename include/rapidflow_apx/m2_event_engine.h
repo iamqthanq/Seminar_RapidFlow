@@ -60,6 +60,8 @@ struct OrderCWork {
     DiagnosticCounter exhausted_steps;
 };
 
+class BoundedDegreeMemo;
+
 struct OrderCScratch {
     enum class Status { DISABLED, COMPLETE, CAP, OPTIONAL_ALLOC, INTEGRITY, BASELINE_FAILURE };
     static constexpr uint64_t byte_cap = 64 * 1024;
@@ -70,7 +72,8 @@ struct OrderCScratch {
                           uint64_t max_bytes = byte_cap, uint64_t max_touches = init_cap);
     static uint64_t accounted_bytes(uint32_t n) noexcept;
     int select(const ApxQueryPlan& query, const ApxAuthoritativeGraph& snapshot,
-               const std::vector<uint32_t>& mapping, const std::vector<EdgeCommitment>& status);
+               const std::vector<uint32_t>& mapping, const std::vector<EdgeCommitment>& status,
+               BoundedDegreeMemo* memo = nullptr);
     const uint32_t size;
     std::unique_ptr<uint32_t[]> degree;
     OrderCWork work;
@@ -241,7 +244,8 @@ private:
         const ApxQuerySignatures* signatures,
         NeighborMode neighbor_mode, DmBState* dm_b,
         const FrontierOrder* frontier = nullptr, FrontierDiagnostics* diagnostics = nullptr,
-        OrderCScratch* order_c = nullptr, FcmWork* fcm = nullptr
+        OrderCScratch* order_c = nullptr, FcmWork* fcm = nullptr,
+        BoundedDegreeMemo* memo = nullptr
     );
     M2FaultHook fault_hook_{M2FaultHook::NONE};
 #ifdef APX_RESIDUAL_TEST_TRACE
@@ -280,7 +284,8 @@ private:
         ApxNeighborBufferPool* pool,
         size_t depth,
         NeighborMode neighbor_mode, Expansion* expansion,
-        const uint32_t* rank, FrontierDiagnostics* diagnostics, OrderCScratch* order_c, FcmWork* fcm
+        const uint32_t* rank, FrontierDiagnostics* diagnostics, OrderCScratch* order_c, FcmWork* fcm,
+        BoundedDegreeMemo* memo = nullptr
     );
 };
 

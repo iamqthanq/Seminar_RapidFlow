@@ -166,8 +166,24 @@ OrderCScratch::Status ApxStreamingEngine::initialize_order_c(uint64_t bytes, uin
     return code;
 }
 
+OrderCMemoStatus ApxStreamingEngine::initialize_order_c_memo(uint64_t bytes, uint64_t touches) {
+    if (!order_c_ || fcm_) return OrderCMemoStatus::A1_UNAVAILABLE;
+    if (order_c_memo_) return OrderCMemoStatus::ACTIVE;
+    const auto n = order_c_->size;
+    if (BoundedDegreeMemo::admitted_bytes(n) > std::min(bytes, OrderCScratch::byte_cap) ||
+        uint64_t{n} + BoundedDegreeMemo::slots > std::min(touches, OrderCScratch::init_cap)) {
+        return OrderCMemoStatus::COMBINED_CAP;
+    }
+    try {
+        order_c_memo_ = std::make_unique<BoundedDegreeMemo>();
+    } catch (const std::bad_alloc&) {
+        return OrderCMemoStatus::OPTIONAL_ALLOC;
+    }
+    return OrderCMemoStatus::ACTIVE;
+}
+
 FcmStatus ApxStreamingEngine::initialize_fcm(uint64_t work_limit) {
-    if (fcm_ || engine_type_ != EngineType::M2 || requested_nlf_mode_ != NlfMode::NONE ||
+    if (fcm_ || order_c_memo_ || engine_type_ != EngineType::M2 || requested_nlf_mode_ != NlfMode::NONE ||
         neighbor_mode_ != NeighborMode::LEGACY) {
         return FcmStatus::INTEGRITY;
     }
@@ -304,9 +320,10 @@ StreamStepResult ApxStreamingEngine::execute_step(const UpdateOperation& update,
             StepProfiling* prof_ptr = profiling_enabled_ ? &step_prof : nullptr;
             SearchTimingGuard search_timing(step_prof, profiling_enabled_);
             if (dm_b_ || frontier_ || order_c_ || fcm_) {
+                BoundedDegreeMemo::Scope memo_scope(order_c_memo_.get(), order_c_ ? &order_c_->work : nullptr);
                 m2_engine_.search_event_impl(query_plan_, snapshot, du, dv, dlbl, sink_, step_counters_,
                     prof_ptr, NlfMode::NONE, nullptr, nullptr, NeighborMode::LEGACY, dm_b_ ? &*dm_b_ : nullptr,
-                    frontier_.get(), &frontier_diagnostics_, order_c_.get(), fcm_ ? &*fcm_ : nullptr);
+                    frontier_.get(), &frontier_diagnostics_, order_c_.get(), fcm_ ? &*fcm_ : nullptr, order_c_memo_.get());
             } else {
                 m2_engine_.search_event(
                     query_plan_, snapshot, du, dv, dlbl, sink_, step_counters_, prof_ptr,

@@ -1,4 +1,5 @@
 #include "rapidflow_apx/m2_event_engine.h"
+#include "rapidflow_apx/order_c_memo.h"
 #include "rapidflow_apx/residual_nlf_state.h"
 #include <array>
 #include <optional>
@@ -141,7 +142,8 @@ OrderCScratch::Status OrderCScratch::prepare(uint32_t n, std::unique_ptr<OrderCS
 }
 
 int OrderCScratch::select(const ApxQueryPlan& query, const ApxAuthoritativeGraph& snapshot,
-                          const std::vector<uint32_t>& mapping, const std::vector<EdgeCommitment>& status) {
+                          const std::vector<uint32_t>& mapping, const std::vector<EdgeCommitment>& status,
+                          BoundedDegreeMemo* memo) {
     if (mapping.size() != size || query.get_vertices_count() != size ||
         status.size() != query.get_edges_count()) {
         throw InvariantViolationException("ORDER-C selector dimensions");
@@ -154,7 +156,9 @@ int OrderCScratch::select(const ApxQueryPlan& query, const ApxAuthoritativeGraph
         if (value == unknown_degree) {
             accounting.charge();
             ++accounting.reads;
-            value = snapshot.get_effective_degree_count_only(mapping[q], &accounting);
+            const auto data = mapping[q];
+            const auto read_exact = [&] { return snapshot.get_effective_degree_count_only(data, &accounting); };
+            value = memo ? memo->read(data, accounting, read_exact) : read_exact();
         } else {
             ++accounting.reuses;
         }
@@ -367,7 +371,8 @@ uint64_t ApxM2EventEngine::search_event_impl(
     const ApxNlfIndex* nlf_index,
     const ApxQuerySignatures* signatures,
     NeighborMode neighbor_mode, DmBState* dm_b,
-    const FrontierOrder* frontier, FrontierDiagnostics* diagnostics, OrderCScratch* order_c, FcmWork* fcm
+    const FrontierOrder* frontier, FrontierDiagnostics* diagnostics, OrderCScratch* order_c, FcmWork* fcm,
+    BoundedDegreeMemo* memo
 ) {
     if ((neighbor_mode == NeighborMode::BUFFER || neighbor_mode == NeighborMode::MERGE) && nlf_mode != NlfMode::NONE) {
         throw EngineException("Neighbor BUFFER/MERGE requires NLF NONE");
@@ -447,7 +452,7 @@ uint64_t ApxM2EventEngine::search_event_impl(
             residual,
             pool,
             0,
-            neighbor_mode, expansion, rank, diagnostics, order_c, fcm
+            neighbor_mode, expansion, rank, diagnostics, order_c, fcm, memo
         );
 
         // Undo anchor state
@@ -669,7 +674,8 @@ void ApxM2EventEngine::dfs_m2(
     ApxNeighborBufferPool* pool,
     size_t depth,
     NeighborMode neighbor_mode, Expansion* expansion,
-    const uint32_t* rank, FrontierDiagnostics* diagnostics, OrderCScratch* order_c, FcmWork* fcm
+    const uint32_t* rank, FrontierDiagnostics* diagnostics, OrderCScratch* order_c, FcmWork* fcm,
+    BoundedDegreeMemo* memo
 ) {
     auto* slot = pool ? &pool->at(depth) : nullptr;
     APX_TRACE_NEIGHBOR(DFS, depth, assigned_count, missing_count, UNASSIGNED, UNASSIGNED, slot, 0);
@@ -723,7 +729,7 @@ void ApxM2EventEngine::dfs_m2(
     // Frontier: query edges with UNKNOWN status across cut
     int best_frontier_edge = -1;
     if (order_c) {
-        best_frontier_edge = order_c->select(query_plan, snapshot, mapping, status);
+        best_frontier_edge = order_c->select(query_plan, snapshot, mapping, status, memo);
     } else if (!rank) {
         best_frontier_edge = find_frontier_edge(mapping, status, missing_count, assigned_count, query_plan);
     } else {
@@ -914,7 +920,7 @@ void ApxM2EventEngine::dfs_m2(
                 residual,
                 pool,
                 depth + 1,
-                neighbor_mode, expansion, rank, diagnostics, order_c, fcm
+                neighbor_mode, expansion, rank, diagnostics, order_c, fcm, memo
             );
             APX_TRACE_NEIGHBOR(PRESENT_RETURN, depth, assigned_count, missing_count, e, cand, &candidates, 0);
             APX_TRACE_RESIDUAL(CHILD_RETURN, missing_count, e, v_q, cand, true);
@@ -972,7 +978,7 @@ void ApxM2EventEngine::dfs_m2(
             residual,
             pool,
             depth + 1,
-            neighbor_mode, expansion, rank, diagnostics, order_c, fcm
+            neighbor_mode, expansion, rank, diagnostics, order_c, fcm, memo
         );
         APX_TRACE_NEIGHBOR(MISSING_RETURN, depth, assigned_count, new_missing_count, e, UNASSIGNED, &candidates, 0);
     }

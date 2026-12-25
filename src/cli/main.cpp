@@ -70,6 +70,7 @@ int main(int argc, char* argv[]) {
     bool seen_engine = false;
     bool seen_workload = false;
     bool seen_frontier = false;
+    bool seen_order_c_memo = false;
     bool seen_candidate_validation = false;
     bool seen_anchor_mode = false;
     bool seen_data_graph = false;
@@ -289,6 +290,18 @@ int main(int argc, char* argv[]) {
             // Legacy CLI accepted repeated flags. Validate Graph's CLI after mode resolution.
             repeated_recovery_flag |= opts.continue_on_error;
             opts.continue_on_error = true;
+        } else if (arg == "--order-c-memo") {
+            if (seen_order_c_memo || i + 1 >= argc) {
+                std::cerr << "Error: Duplicate or missing --order-c-memo argument\n";
+                return static_cast<int>(ExitCode::CLI_ARG_ERROR);
+            }
+            seen_order_c_memo = true;
+            const std::string_view mode = argv[++i];
+            if (mode != "off" && mode != "bounded-m5") {
+                std::cerr << "Error: --order-c-memo must be off or bounded-m5\n";
+                return static_cast<int>(ExitCode::CLI_ARG_ERROR);
+            }
+            opts.order_c_memo = mode == "bounded-m5";
         } else if (arg == "--candidate-validation" || arg == "--frontier-order" ||
                    arg == "--anchor-mode" || arg == "--neighbor-mode" || arg == "--nlf-mode") {
             // The owner adapter sends these literal fields as part of its receipt contract.
@@ -305,7 +318,14 @@ int main(int argc, char* argv[]) {
                 seen = &seen_nlf_mode;
                 expected = "none";
             }
-            if (*seen || i + 1 >= argc || std::string_view(argv[++i]) != expected) {
+            if (*seen || i + 1 >= argc) {
+                std::cerr << "Invalid fixed C1 compatibility argument " << arg << "\n";
+                return static_cast<int>(ExitCode::CLI_ARG_ERROR);
+            }
+            const std::string_view mode = argv[++i];
+            if (arg == "--frontier-order" && mode == "order-c") {
+                opts.order_c = true;
+            } else if (mode != expected) {
                 std::cerr << "Invalid fixed C1 compatibility argument " << arg << "\n";
                 return static_cast<int>(ExitCode::CLI_ARG_ERROR);
             }
@@ -342,6 +362,7 @@ int main(int argc, char* argv[]) {
                       << "  rapidflow-apx -d DATA -q QUERY -u STREAM -k K --output OUTPUT.json\n"
                       << "  rapidflow-apx --manifest MANIFEST [-q QUERY -k K] --output OUTPUT.json\n"
                       << "Use --if3-digest for a digest alongside ordered tuples.\n"
+                      << "Standalone research: --frontier-order order-c --order-c-memo <off|bounded-m5>.\n"
                       << "IF-4 uses --resource-policy full --execution-purpose performance and run/case IDs.\n"
                       << "See the release README for binding, resource controls and examples.\n";
             return static_cast<int>(ExitCode::SUCCESS);
@@ -353,6 +374,10 @@ int main(int argc, char* argv[]) {
 
     if (!seen_output) {
         std::cerr << "Error: --output is required.\n";
+        return static_cast<int>(ExitCode::CLI_ARG_ERROR);
+    }
+    if (opts.order_c != seen_order_c_memo) {
+        std::cerr << "Error: ORDER-C research requires both --frontier-order order-c and --order-c-memo off|bounded-m5\n";
         return static_cast<int>(ExitCode::CLI_ARG_ERROR);
     }
     try {
