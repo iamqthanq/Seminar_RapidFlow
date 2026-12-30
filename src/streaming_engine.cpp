@@ -112,7 +112,7 @@ void before_scratch();
 #endif
 
 ApxStreamingEngine::DmBPreparation ApxStreamingEngine::initialize_dm_b() {
-    if (dm_b_requested_ || engine_type_ != EngineType::M2 || requested_nlf_mode_ != NlfMode::NONE ||
+    if (dm_b_requested_ || engine_type_ != EngineType::M2 ||
         neighbor_mode_ != NeighborMode::LEGACY) {
         throw InvariantViolationException("Invalid or repeated DM-B initialization");
     }
@@ -157,7 +157,7 @@ FrontierReport ApxStreamingEngine::initialize_static_frontier() {
 
 OrderCScratch::Status ApxStreamingEngine::initialize_order_c(uint64_t bytes, uint64_t touches, uint64_t work_limit) {
     if (frontier_attempted_ || engine_type_ != EngineType::M2 ||
-        requested_nlf_mode_ != NlfMode::NONE || neighbor_mode_ != NeighborMode::LEGACY) {
+        neighbor_mode_ != NeighborMode::LEGACY) {
         return OrderCScratch::Status::INTEGRITY;
     }
     frontier_attempted_ = true;
@@ -322,7 +322,8 @@ StreamStepResult ApxStreamingEngine::execute_step(const UpdateOperation& update,
             if (dm_b_ || frontier_ || order_c_ || fcm_) {
                 BoundedDegreeMemo::Scope memo_scope(order_c_memo_.get(), order_c_ ? &order_c_->work : nullptr);
                 m2_engine_.search_event_impl(query_plan_, snapshot, du, dv, dlbl, sink_, step_counters_,
-                    prof_ptr, NlfMode::NONE, nullptr, nullptr, NeighborMode::LEGACY, dm_b_ ? &*dm_b_ : nullptr,
+                    prof_ptr, effective_nlf_mode_, nlf_index_.get(), &query_signatures_, NeighborMode::LEGACY,
+                    dm_b_ ? &*dm_b_ : nullptr,
                     frontier_.get(), &frontier_diagnostics_, order_c_.get(), fcm_ ? &*fcm_ : nullptr, order_c_memo_.get());
             } else {
                 m2_engine_.search_event(
