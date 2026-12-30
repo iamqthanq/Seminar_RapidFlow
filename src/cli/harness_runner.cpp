@@ -894,6 +894,21 @@ int run_workload_with_options(
         std::cerr << "IF4 output requires run/case IDs, active DM-B, FULL and no finite RF44 limits, recovery or profile\n";
         return static_cast<int>(ExitCode::CLI_ARG_ERROR);
     }
+    // An IF-4 report is labelled with --if4-engine, so the name must match the requested variant.
+    if (if4) {
+        const bool order_c_m5 = opts.order_c && opts.order_c_memo;
+        const bool residual = opts.nlf_mode == NlfMode::RESIDUAL;
+        const char* expected =
+            !opts.order_c && opts.nlf_mode == NlfMode::NONE ? "E2" :
+            order_c_m5 && opts.nlf_mode == NlfMode::NONE ? "E2-OC" :
+            !opts.order_c && residual ? "E2-GV" :
+            order_c_m5 && residual ? "E2-OC-GV" : nullptr;
+        if (!expected || opts.if4_engine != expected) {
+            std::cerr << "IF4_ENGINE_CONFIGURATION_MISMATCH: --if4-engine " << opts.if4_engine << ", requested configuration is "
+                      << (expected ? expected : "not a registered variant") << "\n";
+            return static_cast<int>(ExitCode::CLI_ARG_ERROR);
+        }
+    }
     const bool request_dm_b = opts.anchor_mode == AnchorMode::DM_B;
     if (opts.anchor_mode != AnchorMode::LEGACY && !request_dm_b) {
         std::cerr << "Invalid anchor mode\n";
