@@ -290,6 +290,13 @@ int main(int argc, char* argv[]) {
             // Legacy CLI accepted repeated flags. Validate Graph's CLI after mode resolution.
             repeated_recovery_flag |= opts.continue_on_error;
             opts.continue_on_error = true;
+        } else if (arg == "--if4-engine") {
+            const std::string_view name = i + 1 < argc ? argv[++i] : "";
+            if (name != "E2" && name != "E2-OC" && name != "E2-GV" && name != "E2-OC-GV") {
+                std::cerr << "Error: --if4-engine must be E2, E2-OC, E2-GV or E2-OC-GV\n";
+                return static_cast<int>(ExitCode::CLI_ARG_ERROR);
+            }
+            opts.if4_engine = std::string(name);
         } else if (arg == "--order-c-memo") {
             if (seen_order_c_memo || i + 1 >= argc) {
                 std::cerr << "Error: Duplicate or missing --order-c-memo argument\n";
@@ -325,6 +332,8 @@ int main(int argc, char* argv[]) {
             const std::string_view mode = argv[++i];
             if (arg == "--frontier-order" && mode == "order-c") {
                 opts.order_c = true;
+            } else if (arg == "--nlf-mode" && mode == "residual") {
+                opts.nlf_mode = NlfMode::RESIDUAL;
             } else if (mode != expected) {
                 std::cerr << "Invalid fixed C1 compatibility argument " << arg << "\n";
                 return static_cast<int>(ExitCode::CLI_ARG_ERROR);

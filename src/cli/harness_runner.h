@@ -104,6 +104,7 @@ struct HarnessOptions {
     uint64_t order_c_bytes = OrderCScratch::byte_cap;
     uint64_t order_c_init_touches = OrderCScratch::init_cap;
     uint64_t order_c_step_limit = OrderCWork::default_limit;
+    std::string if4_engine = "E2";
     AnchorMode anchor_mode{AnchorMode::LEGACY};
 
     // Set only by a native test entry point. Managed runs cannot inject faults.

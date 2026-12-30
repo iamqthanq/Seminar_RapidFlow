@@ -465,6 +465,27 @@ uint64_t ApxM2EventEngine::search_event_impl(
         APX_TRACE_NEIGHBOR(ANCHOR_END, 0, 0, 0, edge_idx, pa, nullptr, 0);
     };
 
+    // Degree-signature (NLF) test on both endpoints of an anchor. It is a necessary condition
+    // that query automorphisms preserve, so one DM-B representative stands for its whole orbit.
+    const auto anchor_allowed = [&](uint32_t qa, uint32_t qb, uint32_t pa, uint32_t pb) {
+        const uint32_t k = query_plan.get_k();
+        if (nlf_mode == NlfMode::STATIC && nlf_index && signatures) {
+            for (const auto& [q, p] : {std::pair{qa, pa}, std::pair{qb, pb}}) {
+                counters.nlf_static_checks++;
+                counters.nlf_anchor_checks++;
+                if (!static_nlf_allows(*signatures, *nlf_index, q, p, k, counters)) {
+                    counters.nlf_static_pruned++;
+                    counters.nlf_anchor_pruned++;
+                    return false;
+                }
+            }
+        } else if (residual) {
+            return residual_candidate_allows(*residual, *signatures, *nlf_index, qa, pa, k, 0, counters, true)
+                && residual_candidate_allows(*residual, *signatures, *nlf_index, qb, pb, k, 0, counters, true);
+        }
+        return true;
+    };
+
     if (dm_b) {
         const auto count = plan->anchor_count();
         const auto* members = plan->by_orbit();
@@ -504,6 +525,7 @@ uint64_t ApxM2EventEngine::search_event_impl(
                           edge.label == label_upd &&
                           query_plan.get_vertex_label(a.source) == snapshot.get_vertex_label(u_upd) &&
                           query_plan.get_vertex_label(a.target) == snapshot.get_vertex_label(v_upd));
+            if (!anchor_allowed(a.source, a.target, u_upd, v_upd)) continue;
             Expansion context{*dm_b, *plan, id, begin, end};
             counters.charge_work();
             ++counters.anchors_started;
@@ -530,27 +552,8 @@ uint64_t ApxM2EventEngine::search_event_impl(
                 continue;
             }
 
-            if (nlf_mode == NlfMode::STATIC && nlf_index && signatures) {
-                counters.nlf_static_checks++;
-                counters.nlf_anchor_checks++;
-                if (!static_nlf_allows(*signatures, *nlf_index, qa, pa, query_plan.get_k(), counters)) {
-                    counters.nlf_static_pruned++;
-                    counters.nlf_anchor_pruned++;
-                    continue;
-                }
-                counters.nlf_static_checks++;
-                counters.nlf_anchor_checks++;
-                if (!static_nlf_allows(*signatures, *nlf_index, qb, pb, query_plan.get_k(), counters)) {
-                    counters.nlf_static_pruned++;
-                    counters.nlf_anchor_pruned++;
-                    continue;
-                }
-            } else if (residual) {
-                const uint32_t k = query_plan.get_k();
-                if (!residual_candidate_allows(*residual, *signatures, *nlf_index, qa, pa, k, 0, counters, true)
-                    || !residual_candidate_allows(*residual, *signatures, *nlf_index, qb, pb, k, 0, counters, true)) {
-                    continue;
-                }
+            if (!anchor_allowed(qa, qb, pa, pb)) {
+                continue;
             }
 
             counters.anchors_started++;

@@ -853,6 +853,10 @@ int run_workload_with_options(
 ) {
     HarnessOptions opts = requested_opts;
     const bool if4 = !opts.if4_run_id.empty();
+    // IF-4 runs are bounded by the supervisor's time limit like E1/E2, not by a per-update work cap.
+    if (if4) opts.order_c_step_limit = std::numeric_limits<uint64_t>::max();
+    // Vertex-by-signature index; the 256 MiB research default must not silently switch NLF off.
+    if (if4 && !opts.cli_max_nlf_memory_mib_set) opts.max_nlf_memory_mib = 4096;
     if (opts.fused_validation && (opts.engine_str != "m2" || opts.nlf_mode != NlfMode::NONE ||
         opts.neighbor_mode != NeighborMode::LEGACY || opts.validate_only || if4 ||
         !opts.if4_case_id.empty() || opts.if4_step_limit ||
@@ -867,10 +871,8 @@ int run_workload_with_options(
         return static_cast<int>(ExitCode::CLI_ARG_ERROR);
     }
     if (opts.order_c && (opts.static_frontier || opts.engine_str != "m2" ||
-        opts.nlf_mode != NlfMode::NONE || opts.neighbor_mode != NeighborMode::LEGACY ||
-        opts.validate_only || if4 || !opts.if4_case_id.empty() || opts.if4_step_limit ||
-        !opts.if4_binding_path.empty() || !opts.if4_binding_sha256.empty())) {
-        std::cerr << "Error: ORDER-C requires M2, NLF NONE, neighbor LEGACY and non-IF4 execution\n";
+        opts.neighbor_mode != NeighborMode::LEGACY || opts.validate_only)) {
+        std::cerr << "Error: ORDER-C requires M2 and neighbor LEGACY\n";
         return static_cast<int>(ExitCode::CLI_ARG_ERROR);
     }
     if (opts.order_c_memo && (!opts.order_c || opts.fused_validation)) {
@@ -897,9 +899,9 @@ int run_workload_with_options(
         std::cerr << "Invalid anchor mode\n";
         return static_cast<int>(ExitCode::CLI_ARG_ERROR);
     }
-    if (request_dm_b && (opts.engine_str != "m2" || opts.nlf_mode != NlfMode::NONE ||
+    if (request_dm_b && (opts.engine_str != "m2" ||
                          opts.neighbor_mode != NeighborMode::LEGACY || opts.validate_only)) {
-        std::cerr << "DM-B requires matching with M2, NLF NONE and neighbor LEGACY\n";
+        std::cerr << "DM-B requires matching with M2 and neighbor LEGACY\n";
         return static_cast<int>(ExitCode::CLI_ARG_ERROR);
     }
     if (opts.output_path.empty()) {
@@ -1718,10 +1720,25 @@ int run_workload_with_options(
                 observed = binding;
                 observed["binding_sha256"] = json::Value(opts.if4_binding_sha256);
                 observed["digest_version"] = json::Value(std::string(if3::digest_version));
-                observed["engine"] = json::Value("E2");
-                observed["effective_mode"] = json::Value(
-                    streaming_engine.dm_b_active() ? "m2/dm-b/none/legacy" : "m2/legacy/none/legacy");
-                observed["fallback_reason"] = dm_b_fallback ? json::Value(dm_b_fallback) : json::Value();
+                observed["engine"] = json::Value(opts.if4_engine);
+                // Mode is anchor/NLF as actually running; "+order-c-m5" marks the frontier selector.
+                std::string mode = std::string("m2/") + (streaming_engine.dm_b_active() ? "dm-b" : "legacy") +
+                    "/" + nlf_mode_name(streaming_engine.get_effective_nlf_mode()) + "/legacy";
+                std::string reason = dm_b_fallback ? dm_b_fallback : "";
+                const auto add_reason = [&](const std::string& value) {
+                    reason += (reason.empty() ? "" : "+") + value;
+                };
+                if (!streaming_engine.get_fallback_reason().empty())
+                    add_reason(streaming_engine.get_fallback_reason());
+                if (opts.order_c) {
+                    const bool active = streaming_engine.order_c_totals() != nullptr;
+                    const bool memo = streaming_engine.order_c_memo() != nullptr;
+                    if (active) mode += memo ? "+order-c-m5" : "+order-c";
+                    else add_reason("ORDER_C_UNAVAILABLE");
+                    if (active && opts.order_c_memo && !memo) add_reason("ORDER_C_MEMO_UNAVAILABLE");
+                }
+                observed["effective_mode"] = json::Value(mode);
+                observed["fallback_reason"] = reason.empty() ? json::Value() : json::Value(reason);
                 observed["resource_policy"] = json::Value("native-full-uncapped");
                 observed["run_id"] = json::Value(opts.if4_run_id);
             }
@@ -1780,7 +1797,7 @@ int run_workload_with_options(
             summary["schema"] = json::Value("if4-v2");
             summary["run_id"] = json::Value(opts.if4_run_id);
             summary["case_id"] = json::Value(opts.if4_case_id);
-            summary["engine"] = json::Value("E2");
+            summary["engine"] = json::Value(opts.if4_engine);
             summary["status"] = json::Value(status);
             summary["error"] = json::Value(error);
             summary["steps_total"] = unsigned_json(total_steps);
